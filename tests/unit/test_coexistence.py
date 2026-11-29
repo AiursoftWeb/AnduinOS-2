@@ -673,13 +673,13 @@ class CoexistenceUiTests(unittest.TestCase):
 
     def test_ext4_shrink_clicks_only_target_row_when_ext4_recovery_also_exists(self):
         re_label = self.node("/dev/vda3 · ext4 · AOS_RECOVERY")
-        re_btn = self.node("change_partition_size", kind="push button")
+        re_btn = self.node("change_partition_size", kind="button")
         re_row = self.node(kind="panel", kids=(re_label, re_btn))
         re_label.get_parent = lambda: re_row
         re_btn.get_parent = lambda: re_row
 
         root_label = self.node("/dev/vda4 · ext4 · AnduinOS")
-        root_btn = self.node("change_partition_size", kind="push button")
+        root_btn = self.node("change_partition_size", kind="button")
         root_row = self.node(kind="panel", kids=(root_label, root_btn))
         root_label.get_parent = lambda: root_row
         root_btn.get_parent = lambda: root_row

@@ -197,7 +197,7 @@ def _click_partition_resize_button(expected_path):
             buttons = [
                 item
                 for item in subtree
-                if role(item) == "push button"
+                if role(item) in {"button", "push button"}
                 and showing(item)
                 and matches(item, aliases("change_partition_size"))
             ]
@@ -210,7 +210,7 @@ def _click_partition_resize_button(expected_path):
     all_resize_buttons = [
         item
         for item in nodes
-        if role(item) == "push button"
+        if role(item) in {"button", "push button"}
         and showing(item)
         and matches(item, aliases("change_partition_size"))
     ]
