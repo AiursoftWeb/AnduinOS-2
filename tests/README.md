@@ -289,6 +289,14 @@ The window begins once the Live desktop is ready and the observer attaches, not
 at kernel boot; transient notifications already destroyed before attachment are
 not covered. The current offline matrix uses the US Live keyboard for QMP input.
 
+`files.copy-path-context-menu` runs inside `file-integration` on both
+architectures. It selects the staged image fixture in Nautilus, verifies the
+running process mapped `libnautilus-anduinos-copy-file-path.so`, opens the file
+context menu and activates **Copy Path** through real host input, requires the
+menu to close, and reads the desktop clipboard through an independent GTK4
+client. The clipboard must hold the exact `/home/<user>/Downloads/AnduinOS-Image.png`
+path as plain text without Nautilus's built-in file-copy MIME types.
+
 `localization.english-fallback` runs Firewall, Swap Control, YubiKey Manager,
 Disk Snapshots Manager and Control Panel with
 `--help` under a temporary Croatian locale and requires successful, nonempty

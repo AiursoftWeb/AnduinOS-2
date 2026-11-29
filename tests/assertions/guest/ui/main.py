@@ -36,6 +36,7 @@ def main() -> int:
             "public-cpuz-file",
             "file-image-thumbnail",
             "file-video-thumbnail",
+            "file-copy-path",
             "file-image-open",
             "file-video-open",
             "file-deb-software",
@@ -129,6 +130,8 @@ def main() -> int:
             verify_file_thumbnail("AnduinOS-Image.png", args.evidence)
         elif args.mode == "file-video-thumbnail":
             verify_file_thumbnail("AnduinOS-Video.mp4", args.evidence)
+        elif args.mode == "file-copy-path":
+            verify_copy_path_context_menu(args.evidence)
         elif args.mode == "file-image-open":
             verify_image_open(args.evidence)
         elif args.mode == "file-video-open":

@@ -458,6 +458,153 @@ def _validate_cpu_z_events(output: str, username: str) -> dict[str, object]:
     return thumbnail
 
 
+def _validate_copy_path_events(
+    output: str,
+    filename: str,
+    username: str,
+) -> dict[str, object]:
+    events = _all_event_objects(output)
+    observed_index, observed = _one_event(
+        events,
+        context=f"Nautilus Copy Path context menu for {filename}",
+        event="copy-path-menu-observed",
+        filename=filename,
+    )
+    result_index, value = _one_event(
+        events,
+        context=f"Nautilus Copy Path clipboard result for {filename}",
+        event="copy-path-context-menu",
+        filename=filename,
+    )
+    if not observed_index < result_index:
+        raise TestFailure(
+            "Copy Path evidence is out of order; menu observation must precede activation"
+        )
+    expected_path = f"/home/{username}/Downloads/{filename}"
+    extension_library = observed.get("extension_library")
+    open_method = observed.get("open_method")
+    match_strategy = observed.get("match_strategy")
+    if (
+        not isinstance(extension_library, str)
+        or re.fullmatch(
+            r"/usr/lib/[^/]+/nautilus/extensions-4/libnautilus-anduinos-copy-file-path\.so",
+            extension_library,
+        )
+        is None
+        or observed.get("showing") is not True
+        or observed.get("enabled") is not True
+        or open_method not in {"host-spice-right-click", "selected-item-qmp-shift-f10"}
+        or match_strategy not in {"accessible-label", "extensions-section"}
+        or isinstance(observed.get("menu_item_count"), bool)
+        or not isinstance(observed.get("menu_item_count"), int)
+        or observed["menu_item_count"] < 3
+        or isinstance(observed.get("target_index"), bool)
+        or not isinstance(observed.get("target_index"), int)
+        or not 0 <= observed["target_index"] < observed["menu_item_count"]
+    ):
+        raise TestFailure(
+            f"Nautilus returned invalid Copy Path menu evidence for {filename}"
+        )
+    if match_strategy == "accessible-label" and observed.get("accessible_name") not in {
+        "Copy Path",
+        "复制路径",
+    }:
+        raise TestFailure(
+            f"Nautilus Copy Path exposed an unexpected menu label: {observed.get('accessible_name')!r}"
+        )
+
+    if open_method == "host-spice-right-click":
+        open_index, _ = _one_event(
+            events,
+            context=f"Nautilus Copy Path right-click for {filename}",
+            event="qmp-click",
+            request="copy-path-context-menu-right-click",
+            button="right",
+            target=filename,
+        )
+    else:
+        open_index, _ = _one_event(
+            events,
+            context=f"Nautilus Copy Path Shift+F10 for {filename}",
+            event="qmp-key",
+            request="copy-path-context-menu-open",
+            key="shift-f10",
+        )
+    if not open_index < observed_index:
+        raise TestFailure(
+            "Copy Path context menu was not opened by real host input before observation"
+        )
+
+    activation_method = value.get("activation_method")
+    if activation_method == "host-spice-left-click":
+        activate_index, _ = _one_event(
+            events,
+            context=f"Nautilus Copy Path menu click for {filename}",
+            event="qmp-click",
+            request="copy-path-menu-item-click",
+            button="left",
+            target="copy_path",
+        )
+        if not observed_index < activate_index < result_index:
+            raise TestFailure(
+                "Copy Path pointer click did not occur between menu observation and clipboard result"
+            )
+    elif activation_method == "menu-item-qmp-keyboard":
+        activate_index, _ = _one_event(
+            events,
+            context=f"Nautilus Copy Path keyboard activation for {filename}",
+            event="qmp-key",
+            request="copy-path-menu-activate",
+            key="ret",
+        )
+        down_presses = value.get("down_presses")
+        down_events = [
+            index
+            for index, item in enumerate(events)
+            if observed_index < index < activate_index
+            and item.get("event") == "qmp-key"
+            and item.get("key") == "down"
+            and isinstance(item.get("request"), str)
+            and item["request"].startswith("copy-path-menu-down-")
+        ]
+        if (
+            not observed_index < activate_index < result_index
+            or isinstance(down_presses, bool)
+            or not isinstance(down_presses, int)
+            or down_presses < 0
+            or len(down_events) != down_presses
+        ):
+            raise TestFailure(
+                "Copy Path keyboard navigation was not delivered by real host input"
+            )
+    else:
+        raise TestFailure(
+            f"Copy Path used an unsupported activation method: {activation_method!r}"
+        )
+
+    mimes = value.get("clipboard_mimes")
+    if (
+        value.get("extension_library") != extension_library
+        or value.get("open_method") != open_method
+        or value.get("match_strategy") != match_strategy
+        or value.get("menu_closed") is not True
+        or value.get("expected_path") != expected_path
+        or value.get("clipboard_text") != expected_path
+        or not isinstance(mimes, list)
+        or not any(
+            mime in {"text/plain;charset=utf-8", "text/plain"} for mime in mimes
+        )
+        or any(
+            mime in {"x-special/gnome-copied-files", "text/uri-list"}
+            for mime in mimes
+        )
+    ):
+        raise TestFailure(
+            f"Copy Path did not copy the exact plain-text path for {filename}"
+        )
+    return value
+
+
 def _validate_image_open_events(output: str) -> dict[str, object]:
     events = _all_event_objects(output)
     _, value = _one_event(

@@ -833,3 +833,270 @@ class DesktopSessionOracleTests(FeatureOracleCase):
             _validate_chinese_editor_events(
                 passing.replace('"key": "ctrl-shift-u"', '"key": "spc"', 1)
             )
+
+    def test_copy_path_context_menu_oracle_requires_real_input_and_plain_text_clipboard(
+        self,
+    ):
+        expected_path = "/home/anduinostest/Downloads/AnduinOS-Image.png"
+        library = (
+            "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/"
+            "libnautilus-anduinos-copy-file-path.so"
+        )
+        keyboard_passing = self._events(
+            {
+                "event": "qmp-key",
+                "request": "copy-path-context-menu-open",
+                "key": "shift-f10",
+            },
+            {
+                "event": "copy-path-menu-observed",
+                "filename": "AnduinOS-Image.png",
+                "application": "Files",
+                "extension_library": library,
+                "open_method": "selected-item-qmp-shift-f10",
+                "match_strategy": "extensions-section",
+                "accessible_name": "",
+                "menu_item_count": 13,
+                "target_index": 11,
+                "enabled": True,
+                "showing": True,
+            },
+            {
+                "event": "qmp-key",
+                "request": "copy-path-menu-down-1",
+                "key": "down",
+            },
+            {
+                "event": "qmp-key",
+                "request": "copy-path-menu-down-2",
+                "key": "down",
+            },
+            {
+                "event": "qmp-key",
+                "request": "copy-path-menu-activate",
+                "key": "ret",
+            },
+            {
+                "event": "copy-path-context-menu",
+                "filename": "AnduinOS-Image.png",
+                "application": "Files",
+                "extension_library": library,
+                "open_method": "selected-item-qmp-shift-f10",
+                "activation_method": "menu-item-qmp-keyboard",
+                "match_strategy": "extensions-section",
+                "accessible_name": "",
+                "menu_item_count": 13,
+                "target_index": 11,
+                "down_presses": 2,
+                "menu_closed": True,
+                "expected_path": expected_path,
+                "clipboard_text": expected_path,
+                "clipboard_mimes": ["text/plain;charset=utf-8", "text/plain"],
+            },
+        )
+        validated = _validate_copy_path_events(
+            keyboard_passing,
+            "AnduinOS-Image.png",
+            "anduinostest",
+        )
+        self.assertEqual(expected_path, validated["clipboard_text"])
+
+        pointer_passing = self._events(
+            {
+                "event": "qmp-click",
+                "request": "copy-path-context-menu-right-click",
+                "button": "right",
+                "target": "AnduinOS-Image.png",
+            },
+            {
+                "event": "copy-path-menu-observed",
+                "filename": "AnduinOS-Image.png",
+                "application": "Files",
+                "extension_library": library.replace("x86_64", "aarch64"),
+                "open_method": "host-spice-right-click",
+                "match_strategy": "accessible-label",
+                "accessible_name": "复制路径",
+                "menu_item_count": 13,
+                "target_index": 11,
+                "enabled": True,
+                "showing": True,
+            },
+            {
+                "event": "qmp-click",
+                "request": "copy-path-menu-item-click",
+                "button": "left",
+                "target": "copy_path",
+            },
+            {
+                "event": "copy-path-context-menu",
+                "filename": "AnduinOS-Image.png",
+                "application": "Files",
+                "extension_library": library.replace("x86_64", "aarch64"),
+                "open_method": "host-spice-right-click",
+                "activation_method": "host-spice-left-click",
+                "match_strategy": "accessible-label",
+                "accessible_name": "复制路径",
+                "menu_item_count": 13,
+                "target_index": 11,
+                "down_presses": 0,
+                "menu_closed": True,
+                "expected_path": expected_path,
+                "clipboard_text": expected_path,
+                "clipboard_mimes": ["text/plain;charset=utf-8"],
+            },
+        )
+        _validate_copy_path_events(
+            pointer_passing,
+            "AnduinOS-Image.png",
+            "anduinostest",
+        )
+
+        # Reject built-in Nautilus Copy MIME types (false positive guard).
+        with self.assertRaisesRegex(TestFailure, "exact plain-text path"):
+            _validate_copy_path_events(
+                keyboard_passing.replace(
+                    '["text/plain;charset=utf-8", "text/plain"]',
+                    '["x-special/gnome-copied-files", "text/uri-list", "text/plain;charset=utf-8"]',
+                ),
+                "AnduinOS-Image.png",
+                "anduinostest",
+            )
+        # Reject wrong clipboard text.
+        with self.assertRaisesRegex(TestFailure, "exact plain-text path"):
+            _validate_copy_path_events(
+                keyboard_passing.replace(
+                    f'"clipboard_text": "{expected_path}"',
+                    '"clipboard_text": "/tmp/wrong"',
+                ),
+                "AnduinOS-Image.png",
+                "anduinostest",
+            )
+        # Reject unclosed menu.
+        with self.assertRaisesRegex(TestFailure, "exact plain-text path"):
+            _validate_copy_path_events(
+                keyboard_passing.replace('"menu_closed": true', '"menu_closed": false'),
+                "AnduinOS-Image.png",
+                "anduinostest",
+            )
+        # Reject missing or foreign extension library.
+        with self.assertRaisesRegex(TestFailure, "invalid Copy Path menu evidence"):
+            _validate_copy_path_events(
+                keyboard_passing.replace(
+                    "libnautilus-anduinos-copy-file-path.so",
+                    "libnautilus-fileroller.so",
+                ),
+                "AnduinOS-Image.png",
+                "anduinostest",
+            )
+        # Reject mismatched down-key navigation count.
+        with self.assertRaisesRegex(TestFailure, "keyboard navigation"):
+            _validate_copy_path_events(
+                keyboard_passing.replace('"down_presses": 2', '"down_presses": 1'),
+                "AnduinOS-Image.png",
+                "anduinostest",
+            )
+        # Reject unexpected menu label when matched by accessible label.
+        with self.assertRaisesRegex(TestFailure, "unexpected menu label"):
+            _validate_copy_path_events(
+                pointer_passing.replace(json.dumps("复制路径"), json.dumps("Copy")),
+                "AnduinOS-Image.png",
+                "anduinostest",
+            )
+
+        # Guest probe must use real host input, never synthetic AT-SPI actions.
+        files_source = (ROOT / "assertions/guest/ui/files.py").read_text(
+            encoding="utf-8"
+        )
+        probe = files_source.split("def verify_copy_path_context_menu", 1)[1].split(
+            "def verify_image_open", 1
+        )[0]
+        self.assertIn('button="right"', probe)
+        self.assertIn('key="shift-f10"', probe)
+        self.assertIn('key="down"', probe)
+        self.assertIn('key="ret"', probe)
+        self.assertNotIn("do_action", probe)
+        self.assertNotIn("perform_action", probe)
+
+    def test_copy_path_menu_locator_supports_named_and_gtk422_unnamed_sections(self):
+        from assertions.guest.ui import files as guest_files
+
+        class FakeStates:
+            def __init__(self, sensitive: bool = True):
+                self._sensitive = sensitive
+
+            def contains(self, state):
+                return self._sensitive if state == guest_files.Atspi.StateType.SENSITIVE else False
+
+        class FakeItem:
+            def __init__(self, label: str, parent: object, shortcut: str = "", sensitive: bool = True):
+                self._label = label
+                self._parent = parent
+                self._shortcut = shortcut
+                self._states = FakeStates(sensitive)
+
+            def get_name(self):
+                return self._label
+
+            def get_role_name(self):
+                return "menu item"
+
+            def get_child_count(self):
+                return 0
+
+            def get_parent(self):
+                return self._parent
+
+            def get_attributes(self):
+                return {"toolkit": "GTK", "keyshortcuts": self._shortcut}
+
+            def get_state_set(self):
+                return self._states
+
+        sec_open, sec_edit, sec_ops, sec_ext, sec_props = (
+            object(),
+            object(),
+            object(),
+            object(),
+            object(),
+        )
+        unnamed_menu = [
+            FakeItem("", sec_open, "Enter"),
+            FakeItem("", sec_edit, "Control+C Alt+c"),
+            FakeItem("", sec_ops, "Delete Alt+v"),
+            FakeItem("", sec_ext, ""),
+            FakeItem("", sec_props, "Alt+Enter Alt+r"),
+        ]
+        self.assertEqual(
+            (3, "extensions-section", ""),
+            guest_files._locate_copy_path_menu_item(unnamed_menu),
+        )
+
+        # Without the extensions section (Delete directly precedes Properties), fail closed.
+        without_extension = [
+            FakeItem("", sec_open, "Enter"),
+            FakeItem("", sec_ops, "Delete Alt+v"),
+            FakeItem("", sec_props, "Alt+Enter Alt+r"),
+        ]
+        with self.assertRaisesRegex(guest_files.UiFailure, "unique Copy Path extension item"):
+            guest_files._locate_copy_path_menu_item(without_extension)
+
+        # Disabled extension item must also fail closed.
+        disabled_extension = [
+            FakeItem("", sec_open, "Enter"),
+            FakeItem("", sec_ops, "Delete Alt+v"),
+            FakeItem("", sec_ext, "", sensitive=False),
+            FakeItem("", sec_props, "Alt+Enter Alt+r"),
+        ]
+        with self.assertRaisesRegex(guest_files.UiFailure, "disabled"):
+            guest_files._locate_copy_path_menu_item(disabled_extension)
+
+        # When AT-SPI exposes accessible labels, exact English/Chinese labels win first.
+        named_zh = [
+            FakeItem("打开", sec_open, "Enter"),
+            FakeItem("复制路径", sec_ext, ""),
+            FakeItem("属性", sec_props, "Alt+Enter"),
+        ]
+        self.assertEqual(
+            (1, "accessible-label", "复制路径"),
+            guest_files._locate_copy_path_menu_item(named_zh),
+        )

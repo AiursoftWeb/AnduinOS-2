@@ -562,6 +562,511 @@ def verify_file_thumbnail(filename: str, evidence: Path) -> None:
     )
 
 
+_CLIPBOARD_READER_SCRIPT = """
+import json
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
+
+
+class ClipboardReader(Gtk.Application):
+    def __init__(self) -> None:
+        super().__init__(application_id="com.anduinos.AcceptanceClipboardReader")
+        self.started = False
+        self.finished = False
+
+    def do_activate(self) -> None:
+        window = Gtk.ApplicationWindow(
+            application=self,
+            title="AnduinOS Clipboard Probe",
+        )
+        window.set_default_size(220, 96)
+
+        def start_read(*_args) -> bool:
+            if self.started or self.finished:
+                return False
+            self.started = True
+            clipboard = window.get_display().get_clipboard()
+            mimes = list(clipboard.get_formats().get_mime_types())
+
+            def on_text(source, result) -> None:
+                text = None
+                error = ""
+                try:
+                    text = source.read_text_finish(result)
+                except Exception as exc:
+                    error = str(exc)
+                self.finished = True
+                print(
+                    json.dumps(
+                        {
+                            "text": text,
+                            "mimes": mimes,
+                            "error": error,
+                            "active": bool(window.is_active()),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+                self.quit()
+
+            clipboard.read_text_async(None, on_text)
+            return False
+
+        def on_active(*_args) -> None:
+            if window.is_active() and not self.started:
+                GLib.timeout_add(50, start_read)
+
+        def on_timeout() -> bool:
+            if not self.finished:
+                self.finished = True
+                print(
+                    json.dumps(
+                        {
+                            "text": None,
+                            "mimes": [],
+                            "error": "clipboard read timed out",
+                            "active": bool(window.is_active()),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    flush=True,
+                )
+                self.quit()
+            return False
+
+        window.connect("notify::is-active", on_active)
+        window.present()
+        GLib.timeout_add(800, start_read)
+        GLib.timeout_add(5000, on_timeout)
+
+
+ClipboardReader().run()
+"""
+
+
+def _read_desktop_clipboard() -> dict[str, object]:
+    """Read the real desktop clipboard through an independent GTK4 client."""
+
+    result = subprocess.run(
+        (sys.executable, "-c", _CLIPBOARD_READER_SCRIPT),
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=15,
+    )
+    for line in reversed(result.stdout.splitlines()):
+        stripped = line.strip()
+        if not stripped.startswith("{"):
+            continue
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    raise UiFailure(
+        "Independent GTK4 clipboard probe returned no structured result: "
+        f"rc={result.returncode}, stdout={result.stdout[-500:]!r}, "
+        f"stderr={result.stderr[-500:]!r}"
+    )
+
+
+def _nautilus_extension_library(application: str) -> str:
+    """Confirm the running Nautilus process mapped the Copy Path extension."""
+
+    pids: list[int] = []
+    for root in children(desktop()):
+        if name(root) != application:
+            continue
+        try:
+            pid = int(root.get_process_id())
+        except Exception:
+            continue
+        if pid > 0 and pid not in pids:
+            pids.append(pid)
+    pattern = re.compile(
+        r"(/\S*/nautilus/extensions-4/libnautilus-anduinos-copy-file-path\.so)\b"
+    )
+    for pid in pids:
+        try:
+            mappings = Path(f"/proc/{pid}/maps").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            continue
+        match = pattern.search(mappings)
+        if match is not None:
+            return match.group(1)
+    raise UiFailure(
+        "Running Nautilus process did not map libnautilus-anduinos-copy-file-path.so: "
+        f"application={application!r}, pids={pids!r}"
+    )
+
+
+def _nautilus_context_menus(application: str) -> list:
+    return [
+        item
+        for item in visible_application_nodes(application)
+        if role(item) == "menu"
+    ]
+
+
+def _nautilus_menu_items(menu_node) -> list:
+    items = []
+    for item in walk(menu_node, maximum=500):
+        if role(item) == "menu item" and showing(item) and item not in items:
+            items.append(item)
+    return items
+
+
+def _locate_copy_path_menu_item(menu_items: list) -> tuple[int, str, str]:
+    """Resolve the Copy Path item in Nautilus's real popover context menu."""
+
+    expected_labels = {semantic_name(value) for value in aliases("copy_path")}
+    for index, item in enumerate(menu_items):
+        labels = [
+            name(node)
+            for node in walk(item, maximum=40)
+            if name(node)
+        ]
+        for label in labels:
+            if semantic_name(label) in expected_labels:
+                if not enabled(item):
+                    raise UiFailure(f"Copy Path menu item is disabled: {label!r}")
+                return index, "accessible-label", label
+
+    # GTK 4.22 exposes GtkPopoverMenu GtkModelButton rows as role="menu item"
+    # with empty accessible names because their internal accel labels are not
+    # exported to AT-SPI. Nautilus still preserves its menu section structure
+    # and keyshortcuts attributes: extensions appear in their own section
+    # strictly between the Delete ("Move to Trash") section and the terminal
+    # Alt+Enter ("Properties") section.
+    sections: list[int] = []
+    shortcuts: list[str] = []
+    previous_parent = None
+    section_index = -1
+    for item in menu_items:
+        try:
+            parent = item.get_parent()
+        except Exception:
+            parent = None
+        if section_index < 0 or parent != previous_parent:
+            section_index += 1
+            previous_parent = parent
+        sections.append(section_index)
+        try:
+            attrs = item.get_attributes() or {}
+        except Exception:
+            attrs = {}
+        shortcuts.append(str(attrs.get("keyshortcuts", "")))
+
+    properties_sections = sorted(
+        {
+            sections[index]
+            for index, value in enumerate(shortcuts)
+            if "Alt+Enter" in value
+        }
+    )
+    if len(properties_sections) != 1:
+        raise UiFailure(
+            "Nautilus context menu did not expose a unique Properties section: "
+            f"shortcuts={shortcuts!r}"
+        )
+    properties_section = properties_sections[0]
+    delete_sections = sorted(
+        {
+            sections[index]
+            for index, value in enumerate(shortcuts)
+            if "Delete" in value and sections[index] < properties_section
+        }
+    )
+    if not delete_sections:
+        raise UiFailure(
+            "Nautilus context menu did not expose the Delete section before Properties: "
+            f"shortcuts={shortcuts!r}"
+        )
+    delete_section = delete_sections[-1]
+    extension_indices = [
+        index
+        for index in range(len(menu_items))
+        if delete_section < sections[index] < properties_section
+        and shortcuts[index] == ""
+    ]
+    if len(extension_indices) != 1:
+        raise UiFailure(
+            "Nautilus context menu did not expose a unique Copy Path extension item "
+            f"between Delete and Properties: extension_indices={extension_indices!r}, "
+            f"sections={sections!r}, shortcuts={shortcuts!r}"
+        )
+    target_index = extension_indices[0]
+    if not enabled(menu_items[target_index]):
+        raise UiFailure("Nautilus Copy Path extension menu item is disabled")
+    return target_index, "extensions-section", ""
+
+
+def verify_copy_path_context_menu(evidence: Path) -> None:
+    """Open Nautilus's file context menu, invoke Copy Path, and verify clipboard."""
+
+    dismiss_initial_setup()
+    filename = "AnduinOS-Image.png"
+    target_expected = str((Path.home() / "Downloads" / filename).resolve())
+    initial_clipboard = _read_desktop_clipboard()
+    if initial_clipboard.get("text") == target_expected:
+        raise UiFailure(
+            "Desktop clipboard already contained the target path before Copy Path ran"
+        )
+
+    target_path, candidates = _select_download_in_nautilus(filename)
+    expected_path = str(target_path.resolve())
+    application = owning_application(candidates[0])
+    extension_library = _nautilus_extension_library(application)
+
+    open_method = ""
+    for file_node in candidates:
+        try:
+            if not file_node.is_component():
+                continue
+            bounds = file_node.get_extents(Atspi.CoordType.SCREEN)
+            if (
+                bounds.x <= 0
+                or bounds.y <= 0
+                or bounds.width <= 0
+                or bounds.height <= 0
+            ):
+                continue
+            request_node_click(
+                file_node,
+                "copy-path-context-menu-right-click",
+                button="right",
+                semantic_target=filename,
+            )
+            open_method = "host-spice-right-click"
+            break
+        except Exception:
+            continue
+
+    if not open_method:
+        selected_row = None
+        for file_node in candidates:
+            if role(file_node) != "table row":
+                continue
+            selected = has_state(file_node, Atspi.StateType.SELECTED)
+            if not selected:
+                try:
+                    parent = file_node.get_parent()
+                    index = file_node.get_index_in_parent()
+                    if parent is not None and parent.is_selection():
+                        parent.select_child(index)
+                        time.sleep(0.2)
+                        selected = has_state(file_node, Atspi.StateType.SELECTED)
+                except Exception:
+                    continue
+            if selected:
+                selected_row = file_node
+                break
+        if selected_row is not None:
+            for focus_attempt in range(40):
+                if focus_within(selected_row):
+                    event(
+                        "qmp-key",
+                        request="copy-path-context-menu-open",
+                        key="shift-f10",
+                        filename=filename,
+                        focus_tabs=focus_attempt,
+                    )
+                    open_method = "selected-item-qmp-shift-f10"
+                    break
+                event(
+                    "qmp-key",
+                    request=f"copy-path-focus-{focus_attempt}-tab",
+                    key="tab",
+                )
+                time.sleep(0.2)
+
+    if not open_method:
+        raise UiFailure(
+            f"Nautilus could not focus {filename!r} to open its context menu"
+        )
+
+    deadline = time.monotonic() + 15
+    menus = []
+    menu_items = []
+    while time.monotonic() < deadline:
+        menus = _nautilus_context_menus(application)
+        if menus:
+            menu_items = _nautilus_menu_items(menus[0])
+            if menu_items:
+                break
+        time.sleep(0.2)
+    if not menus or not menu_items:
+        dump_accessibility(evidence / "copy-path-context-menu-missing.txt")
+        raise UiFailure(
+            f"Nautilus did not open a visible context menu for {filename!r}"
+        )
+
+    dump_accessibility(evidence / "copy-path-context-menu-open.txt")
+    try:
+        target_index, match_strategy, accessible_label = _locate_copy_path_menu_item(
+            menu_items
+        )
+    except UiFailure:
+        dump_accessibility(evidence / "copy-path-menu-item-missing.txt")
+        raise
+
+    target_item = menu_items[target_index]
+    event(
+        "copy-path-menu-observed",
+        filename=filename,
+        application=application,
+        extension_library=extension_library,
+        open_method=open_method,
+        match_strategy=match_strategy,
+        accessible_name=accessible_label,
+        menu_item_count=len(menu_items),
+        target_index=target_index,
+        enabled=enabled(target_item),
+        showing=showing(target_item),
+    )
+
+    activation_method = ""
+    down_presses = 0
+    try:
+        if target_item.is_component():
+            item_bounds = target_item.get_extents(Atspi.CoordType.SCREEN)
+            if (
+                item_bounds.x > 0
+                and item_bounds.y > 0
+                and item_bounds.width > 0
+                and item_bounds.height > 0
+            ):
+                request_node_click(
+                    target_item,
+                    "copy-path-menu-item-click",
+                    button="left",
+                    semantic_target="copy_path",
+                )
+                activation_method = "host-spice-left-click"
+    except Exception:
+        activation_method = ""
+
+    if not activation_method:
+        def focused_indices() -> list[int]:
+            open_menus = _nautilus_context_menus(application)
+            if not open_menus:
+                return []
+            current_items = _nautilus_menu_items(open_menus[0])
+            return [
+                idx
+                for idx, item in enumerate(current_items)
+                if has_state(item, Atspi.StateType.FOCUSED)
+            ]
+
+        current_focused = focused_indices()
+        while current_focused != [target_index]:
+            if down_presses >= len(menu_items) + 2:
+                dump_accessibility(evidence / "copy-path-menu-focus-failed.txt")
+                raise UiFailure(
+                    f"Nautilus context menu never focused Copy Path item {target_index}: "
+                    f"focused={current_focused!r}"
+                )
+            before_focused = current_focused
+            down_presses += 1
+            event(
+                "qmp-key",
+                request=f"copy-path-menu-down-{down_presses}",
+                key="down",
+            )
+            step_deadline = time.monotonic() + 5
+            while time.monotonic() < step_deadline:
+                current_focused = focused_indices()
+                if current_focused != before_focused:
+                    break
+                time.sleep(0.1)
+            else:
+                dump_accessibility(evidence / "copy-path-menu-focus-stalled.txt")
+                raise UiFailure(
+                    "Nautilus context menu focus did not advance after Down: "
+                    f"focused={current_focused!r}"
+                )
+        event("qmp-key", request="copy-path-menu-activate", key="ret")
+        activation_method = "menu-item-qmp-keyboard"
+
+    close_deadline = time.monotonic() + 15
+    while time.monotonic() < close_deadline:
+        if not _nautilus_context_menus(application):
+            break
+        time.sleep(0.2)
+    else:
+        dump_accessibility(evidence / "copy-path-menu-still-open.txt")
+        raise UiFailure("Nautilus context menu remained open after activating Copy Path")
+
+    clipboard: dict[str, object] = {}
+    clipboard_deadline = time.monotonic() + 5
+    while time.monotonic() < clipboard_deadline:
+        clipboard = _read_desktop_clipboard()
+        if clipboard.get("text") == expected_path:
+            break
+        time.sleep(0.25)
+    (evidence / "copy-path-clipboard.json").write_text(
+        json.dumps(
+            {
+                "expected_path": expected_path,
+                "before": initial_clipboard,
+                "after": clipboard,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    observed_text = clipboard.get("text")
+    observed_mimes = clipboard.get("mimes")
+    if not isinstance(observed_mimes, list):
+        observed_mimes = []
+    forbidden_mimes = {"x-special/gnome-copied-files", "text/uri-list"}
+    has_plain_text = any(
+        mime in {"text/plain;charset=utf-8", "text/plain"}
+        for mime in observed_mimes
+    )
+    if (
+        observed_text != expected_path
+        or not has_plain_text
+        or bool(forbidden_mimes.intersection(observed_mimes))
+    ):
+        dump_accessibility(evidence / "copy-path-clipboard-failed.txt")
+        raise UiFailure(
+            "Copy Path did not write the exact plain-text path to the clipboard: "
+            f"expected={expected_path!r}, observed={observed_text!r}, "
+            f"mimes={observed_mimes!r}"
+        )
+
+    dump_accessibility(evidence / "copy-path-context-menu-after.txt")
+    event(
+        "copy-path-context-menu",
+        filename=filename,
+        application=application,
+        extension_library=extension_library,
+        open_method=open_method,
+        activation_method=activation_method,
+        match_strategy=match_strategy,
+        accessible_name=accessible_label,
+        menu_item_count=len(menu_items),
+        target_index=target_index,
+        down_presses=down_presses,
+        menu_closed=True,
+        expected_path=expected_path,
+        clipboard_text=observed_text,
+        clipboard_mimes=observed_mimes,
+    )
+
+
 def verify_image_open(evidence: Path) -> None:
     dismiss_initial_setup()
     filename = "AnduinOS-Image.png"
