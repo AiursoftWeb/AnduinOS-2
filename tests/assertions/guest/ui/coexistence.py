@@ -169,12 +169,62 @@ def select_ext4_root():
         raise UiFailure("Root filesystem did not change to ext4")
 
 
+def _click_partition_resize_button(expected_path):
+    """Activate Change Size on the exact partition row, never an ext4 RE row."""
+    path_token = re.compile(re.escape(expected_path) + r"(?=\s|·|$)")
+    other_path = re.compile(r"/dev/vda[1-9][0-9]*")
+    nodes = visible_nodes()
+    row_labels = [node for node in nodes if path_token.search(name(node))]
+    if not row_labels:
+        raise UiFailure("Original ext4 partition is not visible in the editor")
+    for label in row_labels:
+        ancestor = label
+        for _ in range(8):
+            try:
+                ancestor = ancestor.get_parent()
+            except Exception:
+                ancestor = None
+            if ancestor is None:
+                break
+            subtree = list(walk(ancestor, maximum=120))
+            paths_in_subtree = {
+                match.group(0)
+                for item in subtree
+                for match in other_path.finditer(name(item))
+            }
+            if paths_in_subtree != {expected_path}:
+                break
+            buttons = [
+                item
+                for item in subtree
+                if role(item) == "push button"
+                and showing(item)
+                and matches(item, aliases("change_partition_size"))
+            ]
+            if len(buttons) == 1:
+                if not perform_action(actionable(buttons[0]), 0):
+                    raise UiFailure(f"Could not open resize dialog for {expected_path}")
+                return
+            if len(buttons) > 1:
+                raise UiFailure(f"Multiple Change Size buttons matched {expected_path}")
+    all_resize_buttons = [
+        item
+        for item in nodes
+        if role(item) == "push button"
+        and showing(item)
+        and matches(item, aliases("change_partition_size"))
+    ]
+    if len(all_resize_buttons) > 1:
+        raise UiFailure(
+            f"Multiple Change Size buttons exist and none scoped uniquely to {expected_path}"
+        )
+    click_button("change_partition_size")
+
+
 def plan_ext4_shrink(expected_path):
     if not re.fullmatch(r"/dev/vda[1-9][0-9]*", expected_path):
         raise UiFailure("Unsafe ext4 acceptance target")
-    if not any(expected_path in name(node) for node in visible_nodes()):
-        raise UiFailure("Original ext4 partition is not visible in the editor")
-    click_button("change_partition_size")
+    _click_partition_resize_button(expected_path)
     # Only the modal spin button, never the partition-creation spin behind it.
     deadline = time.monotonic() + 180
     while time.monotonic() < deadline:
@@ -205,7 +255,11 @@ def plan_ext4_shrink(expected_path):
 
 def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
     """Return False only after observing the occupied-ESP rejection."""
-    from .installer import wait_page
+    from .installer import (
+        assert_automatic_disk_layout,
+        confirm_unencrypted_installation,
+        wait_page,
+    )
 
     stage = config.get("coexistence_stage")
     shrinking = config.get("storage_mode") == "coexistence-ext4-shrink"
@@ -227,8 +281,10 @@ def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
             select_new_esp(expected_esp)
     # Ordinary coexistence leaves room for B. The shrink case deliberately
     # makes A 96 GiB so B cannot fit until the declared 40 GiB shrink executes.
+    # Swap and optional RE are carved from the planned Root container on the
+    # unified disk-layout page rather than added in Advanced Storage.
     root_mib = 96 * 1024 if shrinking and stage == "a" else 50 * 1024
-    sizes = (root_mib, 3072) if stage == "b-shared" else (1024, root_mib, 3072)
+    sizes = (root_mib,) if stage == "b-shared" else (1024, root_mib)
     for size in sizes:
         focus_partition_creator()
         set_numeric_value("partition_size", size)
@@ -239,9 +295,12 @@ def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
     find("next", timeout=30, require_enabled=True)
     click("next")
     if stage != "b-shared":
+        assert_automatic_disk_layout(config, evidence)
+        click("next")
+        confirm_unencrypted_installation(evidence)
         wait_page("user")
         event("coexistence-layout", stage=stage, root_mib=root_mib,
-              new_esp_mib=1024, swap_mib=3072)
+              new_esp_mib=1024)
         return True
     find("esp_replacement_warning", timeout=90)
     dump_accessibility(evidence / "occupied-esp-dialog.txt")
@@ -253,7 +312,7 @@ def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
     wait_page("advanced_storage")
     if enabled(control("next")):
         raise UiFailure("Next remains enabled after rejecting the occupied ESP")
-    if find_optional("user", 1) or find_optional("progress", 1):
+    if find_optional("disk_layout", 1) or find_optional("user", 1) or find_optional("progress", 1):
         raise UiFailure("Occupied ESP advanced past manual partitioning")
     dump_accessibility(evidence / "occupied-esp-blocked.txt")
     event("coexistence-esp-rejected", next_enabled=False, stage="advanced-storage")

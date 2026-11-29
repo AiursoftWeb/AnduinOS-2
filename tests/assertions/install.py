@@ -926,9 +926,9 @@ def assert_factory_recovery_contract(
 ) -> None:
     script = _snapshots_manager_contract_script(scenario.snapshots_manager)
     _record(console, script, evidence / "installed-snapshots-manager.txt")
-    supported = scenario.pro_entitlement and scenario.storage_mode is StorageMode.AUTOMATIC
+    supported = scenario.pro_entitlement
     _record(console, _recovery_volume_contract_script(supported), evidence / "installed-recovery-volume.txt")
-    if not scenario.pro_entitlement and scenario.storage_mode is StorageMode.AUTOMATIC:
+    if not scenario.pro_entitlement:
         _record(console, "set -e; ! blkid -t LABEL=AOS_RECOVERY -o device | grep -q .\n",
                 evidence / "installed-no-recovery-partition.txt")
         _record(console, "set -eu; rootdev=$(findmnt -n -o SOURCE / | sed 's/\\[.*//'); "

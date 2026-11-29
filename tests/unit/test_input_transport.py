@@ -1665,6 +1665,10 @@ class VisualOracleTests(unittest.TestCase):
         self.assertIn(r're.fullmatch(r"([1-9]\d*) GiB", value)', source)
         self.assertIn('click("next")', disk_layout)
         self.assertIn('set_text("full_name"', after_layout)
+        manual_body = source.split("def configure_manual_small_disk", 1)[1].split("def ", 1)[0]
+        self.assertIn("(1024, 21 * 1024)", manual_body)
+        self.assertIn("assert_automatic_disk_layout(config, evidence)", manual_body)
+        self.assertIn("confirm_unencrypted_installation(evidence)", manual_body)
 
     def test_installer_driver_receives_effective_vm_disk_capacity(self):
         source = (ROOT / "business/install/phases.py").read_text(

@@ -412,8 +412,9 @@ disabled cases (one disposable 112 GiB sparse disk per case):
   `sync` followed by a QMP hard stop would leave a mounted root's journal dirty
   and is not a valid offline-shrink baseline.
 
-The first two cases use Btrfs with 1 GiB ESP + 50 GiB Root + 3 GiB Swap per
-installation, with no shrinking. All three cases avoid a shared-ESP override
+The first two cases use Btrfs with 1 GiB ESP + 50 GiB planned Root per
+installation (Swap and optional RE are carved from the planned Root on the
+unified disk-layout page), with no shrinking. All three cases avoid a shared-ESP override
 or installer modification. Before an installed A/B guest is
 closed through QMP, its ESP is explicitly unmounted: `sync` alone leaves FAT's
 dirty bit set. Before planning B, a read-only `fsck.fat -n` must pass; the harness
