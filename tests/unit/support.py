@@ -75,6 +75,7 @@ from business.desktop import (
     _validate_chinese_editor_events,
     _validate_cpu_z_download_evidence,
     _validate_cpu_z_events,
+    _validate_copy_path_events,
     _validate_image_open_events,
     _validate_password_change_events,
     _validate_password_fingerprint_change,

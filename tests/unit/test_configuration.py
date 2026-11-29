@@ -272,6 +272,18 @@ class MatrixTests(unittest.TestCase):
             ),
             tuple(item.id for item in suites),
         )
+        files_suite = next(item for item in suites if item.id == "file-integration")
+        self.assertEqual(
+            (
+                "files.image-thumbnail",
+                "files.video-thumbnail",
+                "files.copy-path-context-menu",
+                "files.image-open",
+                "files.video-open",
+                "files.deb-software",
+            ),
+            files_suite.checks,
+        )
         public = next(item for item in suites if item.id == "public-ecosystem")
         self.assertEqual(
             (

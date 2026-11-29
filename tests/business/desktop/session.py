@@ -394,6 +394,19 @@ class SessionChecks:
             thumbnail_name="video-thumbnail.png",
         )
 
+    def _exercise_copy_path_context_menu(
+        self, vm: QemuVm, base: PromotedBase, artifacts: Path
+    ) -> None:
+        self._run_file_driver(
+            vm,
+            base,
+            artifacts,
+            mode="file-copy-path",
+            validator=lambda output: _validate_copy_path_events(
+                output, "AnduinOS-Image.png", self.username
+            ),
+        )
+
     def _exercise_image_open(
         self, vm: QemuVm, base: PromotedBase, artifacts: Path
     ) -> None:

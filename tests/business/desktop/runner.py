@@ -83,6 +83,7 @@ class FeatureSuiteRunner(
         "appearance.swapcontrol-green": "_exercise_swapcontrol_green",
         "files.image-thumbnail": "_exercise_image_thumbnail",
         "files.video-thumbnail": "_exercise_video_thumbnail",
+        "files.copy-path-context-menu": "_exercise_copy_path_context_menu",
         "files.image-open": "_exercise_image_open",
         "files.video-open": "_exercise_video_open",
         "files.deb-software": "_exercise_deb_software",
