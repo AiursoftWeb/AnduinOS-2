@@ -487,7 +487,7 @@ def _validate_copy_path_events(
     if (
         not isinstance(extension_library, str)
         or re.fullmatch(
-            r"/usr/lib/[^/]+/nautilus/extensions-4/libnautilus-anduinos-copy-file-path\.so",
+            r"/usr/lib/[^/]+/nautilus/extensions-4/libnautilus-copy-file-path\.so",
             extension_library,
         )
         is None

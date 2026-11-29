@@ -840,7 +840,7 @@ class DesktopSessionOracleTests(FeatureOracleCase):
         expected_path = "/home/anduinostest/Downloads/AnduinOS-Image.png"
         library = (
             "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/"
-            "libnautilus-anduinos-copy-file-path.so"
+            "libnautilus-copy-file-path.so"
         )
         keyboard_passing = self._events(
             {
@@ -982,7 +982,7 @@ class DesktopSessionOracleTests(FeatureOracleCase):
         with self.assertRaisesRegex(TestFailure, "invalid Copy Path menu evidence"):
             _validate_copy_path_events(
                 keyboard_passing.replace(
-                    "libnautilus-anduinos-copy-file-path.so",
+                    "libnautilus-copy-file-path.so",
                     "libnautilus-fileroller.so",
                 ),
                 "AnduinOS-Image.png",

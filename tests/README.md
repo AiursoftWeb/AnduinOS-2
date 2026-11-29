@@ -291,7 +291,7 @@ not covered. The current offline matrix uses the US Live keyboard for QMP input.
 
 `files.copy-path-context-menu` runs inside `file-integration` on both
 architectures. It selects the staged image fixture in Nautilus, verifies the
-running process mapped `libnautilus-anduinos-copy-file-path.so`, opens the file
+running process mapped `libnautilus-copy-file-path.so`, opens the file
 context menu and activates **Copy Path** through real host input, requires the
 menu to close, and reads the desktop clipboard through an independent GTK4
 client. The clipboard must hold the exact `/home/<user>/Downloads/AnduinOS-Image.png`

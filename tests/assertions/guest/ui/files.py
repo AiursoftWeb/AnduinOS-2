@@ -690,7 +690,7 @@ def _nautilus_extension_library(application: str) -> str:
         if pid > 0 and pid not in pids:
             pids.append(pid)
     pattern = re.compile(
-        r"(/\S*/nautilus/extensions-4/libnautilus-anduinos-copy-file-path\.so)\b"
+        r"(/\S*/nautilus/extensions-4/libnautilus-copy-file-path\.so)\b"
     )
     for pid in pids:
         try:
@@ -703,7 +703,7 @@ def _nautilus_extension_library(application: str) -> str:
         if match is not None:
             return match.group(1)
     raise UiFailure(
-        "Running Nautilus process did not map libnautilus-anduinos-copy-file-path.so: "
+        "Running Nautilus process did not map libnautilus-copy-file-path.so: "
         f"application={application!r}, pids={pids!r}"
     )
 
