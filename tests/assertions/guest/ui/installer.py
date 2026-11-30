@@ -266,13 +266,20 @@ def assert_automatic_disk_layout(config: dict[str, object], evidence: Path) -> N
     find("recommended_swap", timeout=10)
     find("zram_swap_contract", timeout=10)
     if not config.get("bypass_payment", False):
-        if "磁盘加密是专业版独有的功能 请去 https://www.anduinos.com/pro" not in names:
+        if not any(value in names for value in aliases("pro_upsell")):
             dump_accessibility(evidence / "disk-layout-free-entitlement.txt")
-            raise UiFailure("Free installation did not show the encryption development message")
-        if any(value in names for value in ("磁盘密码（可选）", "确认磁盘密码")):
-            raise UiFailure("Free installation exposed the disk password input")
+            raise UiFailure("Free installation did not show the Pro upgrade notice")
+        if any(
+            value in names
+            for value in (
+                *aliases("disk_password"),
+                *aliases("confirm_disk_password"),
+                *aliases("recovery_environment"),
+            )
+        ):
+            raise UiFailure("Free installation exposed Pro disk encryption or RE controls")
     elif str(config["firmware"]).startswith("uefi"):
-        if "磁盘密码（可选）" not in names:
+        if not any(value in names for value in aliases("disk_password")):
             dump_accessibility(evidence / "disk-layout-pro-entitlement.txt")
             raise UiFailure("Pro installation did not expose the disk password input")
     event(
@@ -358,9 +365,9 @@ def configure_manual_small_disk(config: dict[str, object], evidence: Path) -> No
     click("initialize_gpt")
     click("confirm_initialize_gpt")
 
-    # 1 GiB ESP + 19 GiB Root + 3 GB Swap. The decimal 3 GB value is
-    # 2861 MiB, leaving alignment space inside the 23 GiB virtual disk.
-    for size_mib in (1024, 19 * 1024, 2861):
+    # 1 GiB ESP + 21 GiB Root container; Swap and optional RE are carved
+    # from the planned Root on the unified disk-layout page.
+    for size_mib in (1024, 21 * 1024):
         set_numeric_value("partition_size", size_mib)
         click_button("add_partition")
     find("next", timeout=30, require_enabled=True)
@@ -369,13 +376,15 @@ def configure_manual_small_disk(config: dict[str, object], evidence: Path) -> No
     find("capacity_below_minimum", timeout=30)
     dump_accessibility(evidence / "manual-small-disk-warning.txt")
     click("continue")
+    assert_automatic_disk_layout(config, evidence)
+    click("next")
+    confirm_unencrypted_installation(evidence)
     wait_page("user")
     event(
         "manual-small-disk",
         disk_gib=23,
         esp_mib=1024,
-        root_mib=19 * 1024,
-        swap_mib=2861,
+        root_mib=21 * 1024,
         severe_warning_confirmed=True,
     )
 

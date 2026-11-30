@@ -83,6 +83,17 @@ ALIASES = {
         "配置存储和交换空间",
     ),
     "disk_encryption": ("Disk encryption", "磁盘加密"),
+    "disk_password": ("Disk password (optional)", "磁盘密码（可选）"),
+    "confirm_disk_password": ("Confirm disk password", "确认磁盘密码"),
+    "recovery_environment": (
+        "Create emergency recovery environment (RE)",
+        "创建紧急恢复环境 (RE)",
+    ),
+    "pro_upsell": (
+        "AnduinOS Pro includes disk encryption and the emergency recovery environment. Visit https://www.anduinos.com/pro",
+        "AnduinOS Pro 包含磁盘加密与紧急恢复环境功能，请访问 https://www.anduinos.com/pro",
+        "磁盘加密是专业版独有的功能 请去 https://www.anduinos.com/pro",
+    ),
     "unencrypted_installation_warning": (
         "Anyone with physical access to this computer will be able to access "
         "your data. Set a disk password to protect your data.",

@@ -23,7 +23,7 @@ def validate_rejection_events(output: str) -> None:
             or rejected[0].get("next_enabled") is not False
             or rejected[0].get("stage") != "advanced-storage"
             or "installation-complete" in kinds
-            or any(item.get("page") in ("user", "summary", "progress") for item in events)):
+            or any(item.get("page") in ("disk_layout", "user", "summary", "progress") for item in events)):
         raise TestFailure("Shared ESP did not produce a fail-closed UI rejection")
 
 
@@ -41,15 +41,52 @@ def parse_snapshot(output: str) -> dict:
     return value
 
 
+def _is_recovery_partition(item: dict, sector_size: int) -> bool:
+    if item.get("fstype") != "ext4":
+        return False
+    if item["geometry"]["size"] * sector_size != 256 * 1024**2:
+        return False
+    label = item.get("label")
+    partlabel = item.get("partlabel")
+    if label is not None or partlabel is not None:
+        return label == "AOS_RECOVERY" or partlabel == "recovery"
+    return True
+
+
 def installation_parts(snapshot: dict, excluded=(), *, filesystem="btrfs", root_gib=50) -> dict:
     parts = [item for item in snapshot["partitions"] if item["path"] not in excluded]
-    if filesystem not in {"btrfs", "ext4"} or len(parts) != 3 or sorted(
-            item["fstype"] for item in parts) != [filesystem, "swap", "vfat"]:
+    sector_size = snapshot["table"]["sectorsize"]
+    if filesystem not in {"btrfs", "ext4"}:
+        raise TestFailure(f"Unsupported coexistence filesystem: {filesystem!r}")
+    if len(parts) == 4:
+        recovery_matches = [item for item in parts if _is_recovery_partition(item, sector_size)]
+        if len(recovery_matches) != 1:
+            raise TestFailure("Expected exactly one 256 MiB AOS_RECOVERY partition in 4-partition Pro layout")
+        recovery = recovery_matches[0]
+        remaining = [item for item in parts if item is not recovery]
+        if sorted(item["fstype"] for item in remaining) != [filesystem, "swap", "vfat"]:
+            raise TestFailure("Expected exactly one new root, FAT ESP, swap, and recovery partition")
+        result = {item["fstype"]: item for item in remaining}
+        result["recovery"] = recovery
+        if result["vfat"]["geometry"]["size"] * sector_size != 1024**3:
+            raise TestFailure("New ESP is not the planned 1 GiB")
+        carved_bytes = sum(
+            result[key]["geometry"]["size"] * sector_size
+            for key in (filesystem, "swap", "recovery")
+        )
+        if carved_bytes != root_gib * 1024**3:
+            raise TestFailure(
+                f"Carved root+swap+recovery is not the planned {root_gib} GiB; spare space may have been consumed"
+            )
+        return result
+    if len(parts) != 3 or sorted(item["fstype"] for item in parts) != [filesystem, "swap", "vfat"]:
         raise TestFailure("Expected exactly one new root, FAT ESP, and swap")
     result = {item["fstype"]: item for item in parts}
-    if result["vfat"]["geometry"]["size"] * snapshot["table"]["sectorsize"] != 1024**3:
+    if result["vfat"]["geometry"]["size"] * sector_size != 1024**3:
         raise TestFailure("New ESP is not the planned 1 GiB")
-    if result[filesystem]["geometry"]["size"] * snapshot["table"]["sectorsize"] != root_gib * 1024**3:
+    root_bytes = result[filesystem]["geometry"]["size"] * sector_size
+    swap_bytes = result["swap"]["geometry"]["size"] * sector_size
+    if root_bytes != root_gib * 1024**3 and root_bytes + swap_bytes != root_gib * 1024**3:
         raise TestFailure(f"Root is not the planned {root_gib} GiB; spare space may have been consumed")
     return result
 

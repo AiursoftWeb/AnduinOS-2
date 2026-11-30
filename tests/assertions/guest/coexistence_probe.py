@@ -33,7 +33,7 @@ def digest(path, offset=0, length=None):
 def snapshot(hash_paths):
     # This oracle must never select a host device or an arbitrary guest disk.
     disk = "/dev/vda"
-    tree = json.loads(output("lsblk", "-Jbp", "-o", "NAME,TYPE,SERIAL,FSTYPE,UUID,PARTUUID,PARTTYPE,MOUNTPOINTS", disk))["blockdevices"]
+    tree = json.loads(output("lsblk", "-Jbp", "-o", "NAME,TYPE,SERIAL,FSTYPE,UUID,PARTUUID,PARTTYPE,LABEL,PARTLABEL,MOUNTPOINTS", disk))["blockdevices"]
     if len(tree) != 1 or tree[0]["serial"] != "ANDUINOS-TEST-TARGET":
         raise RuntimeError("Not the dedicated acceptance disk")
     children = tree[0].get("children", [])
@@ -65,7 +65,8 @@ def snapshot(hash_paths):
         partitions.append(partition)
         records.append({
             "path": path, "uuid": item["uuid"], "partuuid": item["partuuid"],
-            "fstype": item["fstype"], "geometry": partition,
+            "fstype": item["fstype"], "label": item.get("label"),
+            "partlabel": item.get("partlabel"), "geometry": partition,
             "sha256": digest(path) if path in hash_paths else None,
         })
     if set(hash_paths) - {item["path"] for item in records}:

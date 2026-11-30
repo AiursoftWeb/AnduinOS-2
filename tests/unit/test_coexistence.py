@@ -102,6 +102,7 @@ class CoexistenceOracleTests(unittest.TestCase):
                [good[0], {**good[1], "next_enabled": True}],
                [good[0], {**good[1], "stage": "user"}],
                good + [{"event": "installation-complete"}],
+               good + [{"event": "page", "page": "disk_layout"}],
                good + [{"event": "page", "page": "user"}],
                good + [{"event": "page", "page": "progress"}]]
         for events in bad:
@@ -241,6 +242,37 @@ class CoexistenceOracleTests(unittest.TestCase):
         before["partitions"].pop()
         with self.assertRaises(TestFailure):
             installation_parts(before)
+
+    def test_pro_carved_four_partition_layout_distinguishes_ext4_recovery_and_root(self):
+        for fs in ("btrfs", "ext4"):
+            with self.subTest(filesystem=fs):
+                esp = partition(1, "vfat", 1, "AAAA-0001")
+                swap = partition(2, "swap", 9, "00000000-0000-4000-8000-100000000002")
+                recovery = {
+                    **partition(3, "ext4", 1, "00000000-0000-4000-8000-100000000003"),
+                    "label": "AOS_RECOVERY",
+                    "partlabel": "recovery",
+                }
+                recovery["geometry"]["size"] = 256 * 1024**2 // 512
+                root = {
+                    **partition(4, fs, 41, "00000000-0000-4000-8000-100000000004"),
+                    "label": "AnduinOS",
+                    "partlabel": "root",
+                }
+                root["geometry"]["size"] = (50 * 1024**3 - 9 * 1024**3 - 256 * 1024**2) // 512
+                snap = {
+                    "partitions": [esp, swap, recovery, root],
+                    "table": {"sectorsize": 512, "partitions": [p["geometry"] for p in (esp, swap, recovery, root)]},
+                    "gpt_head": "head", "gpt_tail": "tail",
+                    "nvram": "BootCurrent: 0001\nBootOrder: 0001\n" + entry("0001", esp),
+                }
+                parts = installation_parts(snap, filesystem=fs, root_gib=50)
+                self.assertEqual("/dev/vda4", parts[fs]["path"])
+                self.assertEqual("/dev/vda3", parts["recovery"]["path"])
+                bad = copy.deepcopy(snap)
+                bad["partitions"][3]["geometry"]["size"] += 2048
+                with self.assertRaises(TestFailure):
+                    installation_parts(bad, filesystem=fs, root_gib=50)
 
     def test_chain_boot_requires_a_root_and_esp_but_b_bootcurrent(self):
         initial = snapshot()
@@ -516,8 +548,21 @@ class CoexistenceUiTests(unittest.TestCase):
         core.matches = lambda node, candidates: node.text in candidates
         core.enabled = Mock(return_value=False)
         core.find_optional = Mock(return_value=None)
+        def _walk(node, maximum=10000):
+            stack = [node]
+            seen = 0
+            while stack and seen < maximum:
+                cur = stack.pop()
+                seen += 1
+                yield cur
+                stack.extend(reversed(list(cur.kids)))
+        core.walk = _walk
+        core.actionable = lambda node: node
+        core.perform_action = Mock(return_value=True)
         installer = ModuleType("test_guest_ui.installer")
         installer.wait_page = Mock()
+        installer.assert_automatic_disk_layout = Mock()
+        installer.confirm_unencrypted_installation = Mock()
         self.module_patch = patch.dict(sys.modules, {
             "test_guest_ui.core": core, "test_guest_ui.installer": installer,
         })
@@ -544,24 +589,29 @@ class CoexistenceUiTests(unittest.TestCase):
         self.assertTrue(self.configure("a"))
         self.core.click.assert_any_call("initialize_gpt")
         self.core.click.assert_any_call("confirm_initialize_gpt")
-        self.assertEqual([1024, 51200, 3072], [c.args[1] for c in self.core.set_numeric_value.call_args_list])
+        self.assertEqual([1024, 51200], [c.args[1] for c in self.core.set_numeric_value.call_args_list])
+        self.installer.assert_automatic_disk_layout.assert_called_once()
+        self.installer.confirm_unencrypted_installation.assert_called_once()
         self.installer.wait_page.assert_called_with("user")
 
     def test_b_independent_preserves_table_and_selects_a_new_esp(self):
         self.assertTrue(self.configure("b-separate"))
         self.assertNotIn("initialize_gpt", [c.args[0] for c in self.core.click.call_args_list])
         self.ui.select_new_esp.assert_called_once_with("/dev/vda1")
-        self.assertEqual([1024, 51200, 3072], [c.args[1] for c in self.core.set_numeric_value.call_args_list])
+        self.assertEqual([1024, 51200], [c.args[1] for c in self.core.set_numeric_value.call_args_list])
+        self.installer.assert_automatic_disk_layout.assert_called_once()
+        self.installer.confirm_unencrypted_installation.assert_called_once()
         self.installer.wait_page.assert_called_with("user")
 
     def test_b_shared_does_not_create_esp_or_proceed_to_install(self):
         self.assertFalse(self.configure("b-shared"))
         self.assertNotIn("initialize_gpt", [c.args[0] for c in self.core.click.call_args_list])
         self.ui.select_new_esp.assert_not_called()
-        self.assertEqual([51200, 3072], [c.args[1] for c in self.core.set_numeric_value.call_args_list])
+        self.assertEqual([51200], [c.args[1] for c in self.core.set_numeric_value.call_args_list])
         self.core.find.assert_any_call("esp_replacement_warning", timeout=90)
         self.core.request_dialog_focused_activation.assert_called_once_with(
             "esp_replacement_warning", "esp_conflict_back", "decline-esp-replacement", timeout=30)
+        self.installer.assert_automatic_disk_layout.assert_not_called()
         self.installer.wait_page.assert_called_with("advanced_storage")
 
     def test_missing_rejection_dialog_fails(self):
@@ -599,7 +649,7 @@ class CoexistenceUiTests(unittest.TestCase):
         self.assertEqual("shrink", order.mock_calls[0][0])
         self.ui.plan_ext4_shrink.assert_called_once_with("/dev/vda2")
         self.ui.select_ext4_root.assert_called_once_with()
-        self.assertEqual([1024, 51200, 3072],
+        self.assertEqual([1024, 51200],
                          [c.args[1] for c in self.core.set_numeric_value.call_args_list])
 
     def test_ext4_shrink_size_is_set_only_in_the_modal(self):
@@ -620,6 +670,37 @@ class CoexistenceUiTests(unittest.TestCase):
         spins[1].set_current_value.assert_called_once_with(40960)
         self.core.set_toggle.assert_called_once_with("resize_backup", True)
         self.core.click_button.assert_any_call("plan_resize")
+
+    def test_ext4_shrink_clicks_only_target_row_when_ext4_recovery_also_exists(self):
+        re_label = self.node("/dev/vda3 · ext4 · AOS_RECOVERY")
+        re_btn = self.node("change_partition_size", kind="button")
+        re_row = self.node(kind="panel", kids=(re_label, re_btn))
+        re_label.get_parent = lambda: re_row
+        re_btn.get_parent = lambda: re_row
+
+        root_label = self.node("/dev/vda4 · ext4 · AnduinOS")
+        root_btn = self.node("change_partition_size", kind="button")
+        root_row = self.node(kind="panel", kids=(root_label, root_btn))
+        root_label.get_parent = lambda: root_row
+        root_btn.get_parent = lambda: root_row
+
+        list_box = self.node(kind="list box", kids=(re_row, root_row))
+        re_row.get_parent = lambda: list_box
+        root_row.get_parent = lambda: list_box
+        list_box.get_parent = lambda: None
+
+        modal = self.node(kind="dialog")
+        spin = self.node("partition_size", kind="spin button")
+        spin.get_parent = lambda: modal
+        modal.get_parent = lambda: None
+        spin.is_value = lambda: True
+        spin.set_current_value = Mock(return_value=True)
+        spin.get_current_value = lambda: 40960
+
+        self.core.visible_nodes.return_value = [re_label, re_btn, root_label, root_btn, spin]
+        self.ui.plan_ext4_shrink("/dev/vda4")
+        self.core.perform_action.assert_called_once_with(root_btn, 0)
+        self.core.click_button.assert_called_once_with("plan_resize")
 
     def test_ext4_shrink_cannot_target_a_foreign_or_missing_partition(self):
         for path in ("/dev/sda1", "/tmp/image", "/dev/vda2"):
