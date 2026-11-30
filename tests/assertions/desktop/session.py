@@ -487,7 +487,7 @@ def _validate_copy_path_events(
     if (
         not isinstance(extension_library, str)
         or re.fullmatch(
-            r"/usr/lib/[^/]+/nautilus/extensions-4/libnautilus-anduinos-copy-file-path\.so",
+            r"/usr/lib/[^/]+/nautilus/extensions-4/libnautilus-copy-file-path\.so",
             extension_library,
         )
         is None
@@ -507,7 +507,10 @@ def _validate_copy_path_events(
         )
     if match_strategy == "accessible-label" and observed.get("accessible_name") not in {
         "Copy Path",
+        "Copy _Path",
         "复制路径",
+        "复制路径(P)",
+        "复制路径(_P)",
     }:
         raise TestFailure(
             f"Nautilus Copy Path exposed an unexpected menu label: {observed.get('accessible_name')!r}"

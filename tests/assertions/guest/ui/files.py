@@ -690,7 +690,7 @@ def _nautilus_extension_library(application: str) -> str:
         if pid > 0 and pid not in pids:
             pids.append(pid)
     pattern = re.compile(
-        r"(/\S*/nautilus/extensions-4/libnautilus-anduinos-copy-file-path\.so)\b"
+        r"(/\S*/nautilus/extensions-4/libnautilus-copy-file-path\.so)\b"
     )
     for pid in pids:
         try:
@@ -703,7 +703,7 @@ def _nautilus_extension_library(application: str) -> str:
         if match is not None:
             return match.group(1)
     raise UiFailure(
-        "Running Nautilus process did not map libnautilus-anduinos-copy-file-path.so: "
+        "Running Nautilus process did not map libnautilus-copy-file-path.so: "
         f"application={application!r}, pids={pids!r}"
     )
 
@@ -724,6 +724,16 @@ def _nautilus_menu_items(menu_node) -> list:
     return items
 
 
+def _strip_gtk_mnemonic(label: str) -> str:
+    cleaned = re.sub(r"\s*\(_?[A-Za-z]\)$", "", label.strip())
+    return cleaned.replace("_", "").strip()
+
+
+def _has_shortcut_token(shortcut_value: str, token: str) -> bool:
+    wanted = token.casefold()
+    return any(part.casefold() == wanted for part in shortcut_value.split())
+
+
 def _locate_copy_path_menu_item(menu_items: list) -> tuple[int, str, str]:
     """Resolve the Copy Path item in Nautilus's real popover context menu."""
 
@@ -735,7 +745,7 @@ def _locate_copy_path_menu_item(menu_items: list) -> tuple[int, str, str]:
             if name(node)
         ]
         for label in labels:
-            if semantic_name(label) in expected_labels:
+            if semantic_name(_strip_gtk_mnemonic(label)) in expected_labels:
                 if not enabled(item):
                     raise UiFailure(f"Copy Path menu item is disabled: {label!r}")
                 return index, "accessible-label", label
@@ -745,7 +755,9 @@ def _locate_copy_path_menu_item(menu_items: list) -> tuple[int, str, str]:
     # exported to AT-SPI. Nautilus still preserves its menu section structure
     # and keyshortcuts attributes: extensions appear in their own section
     # strictly between the Delete ("Move to Trash") section and the terminal
-    # Alt+Enter ("Properties") section.
+    # Alt+Enter ("Properties") section. On Btrfs systems, Disk Snapshots
+    # Manager also contributes a File History item to that section, so Copy
+    # Path exposes an Alt+p mnemonic to identify itself unambiguously.
     sections: list[int] = []
     shortcuts: list[str] = []
     previous_parent = None
@@ -791,19 +803,37 @@ def _locate_copy_path_menu_item(menu_items: list) -> tuple[int, str, str]:
             f"shortcuts={shortcuts!r}"
         )
     delete_section = delete_sections[-1]
-    extension_indices = [
+    section_extension_indices = [
         index
         for index in range(len(menu_items))
         if delete_section < sections[index] < properties_section
-        and shortcuts[index] == ""
     ]
-    if len(extension_indices) != 1:
+    mnemonic_indices = [
+        index
+        for index in section_extension_indices
+        if _has_shortcut_token(shortcuts[index], "Alt+p")
+    ]
+    if len(mnemonic_indices) == 1:
+        target_index = mnemonic_indices[0]
+    elif len(mnemonic_indices) > 1:
         raise UiFailure(
-            "Nautilus context menu did not expose a unique Copy Path extension item "
-            f"between Delete and Properties: extension_indices={extension_indices!r}, "
+            "Nautilus context menu exposed multiple Alt+p extension items "
+            f"between Delete and Properties: mnemonic_indices={mnemonic_indices!r}, "
             f"sections={sections!r}, shortcuts={shortcuts!r}"
         )
-    target_index = extension_indices[0]
+    else:
+        extension_indices = [
+            index
+            for index in section_extension_indices
+            if shortcuts[index] == ""
+        ]
+        if len(extension_indices) != 1:
+            raise UiFailure(
+                "Nautilus context menu did not expose a unique Copy Path extension item "
+                f"between Delete and Properties: extension_indices={extension_indices!r}, "
+                f"sections={sections!r}, shortcuts={shortcuts!r}"
+            )
+        target_index = extension_indices[0]
     if not enabled(menu_items[target_index]):
         raise UiFailure("Nautilus Copy Path extension menu item is disabled")
     return target_index, "extensions-section", ""
@@ -909,101 +939,115 @@ def verify_copy_path_context_menu(evidence: Path) -> None:
             f"Nautilus did not open a visible context menu for {filename!r}"
         )
 
+    def _dismiss_open_context_menu() -> None:
+        if not _nautilus_context_menus(application):
+            return
+        event("qmp-key", request="copy-path-context-menu-cleanup-escape", key="esc")
+        dismiss_deadline = time.monotonic() + 3
+        while time.monotonic() < dismiss_deadline:
+            if not _nautilus_context_menus(application):
+                break
+            time.sleep(0.15)
+
     dump_accessibility(evidence / "copy-path-context-menu-open.txt")
     try:
-        target_index, match_strategy, accessible_label = _locate_copy_path_menu_item(
-            menu_items
-        )
-    except UiFailure:
-        dump_accessibility(evidence / "copy-path-menu-item-missing.txt")
-        raise
-
-    target_item = menu_items[target_index]
-    event(
-        "copy-path-menu-observed",
-        filename=filename,
-        application=application,
-        extension_library=extension_library,
-        open_method=open_method,
-        match_strategy=match_strategy,
-        accessible_name=accessible_label,
-        menu_item_count=len(menu_items),
-        target_index=target_index,
-        enabled=enabled(target_item),
-        showing=showing(target_item),
-    )
-
-    activation_method = ""
-    down_presses = 0
-    try:
-        if target_item.is_component():
-            item_bounds = target_item.get_extents(Atspi.CoordType.SCREEN)
-            if (
-                item_bounds.x > 0
-                and item_bounds.y > 0
-                and item_bounds.width > 0
-                and item_bounds.height > 0
-            ):
-                request_node_click(
-                    target_item,
-                    "copy-path-menu-item-click",
-                    button="left",
-                    semantic_target="copy_path",
-                )
-                activation_method = "host-spice-left-click"
-    except Exception:
-        activation_method = ""
-
-    if not activation_method:
-        def focused_indices() -> list[int]:
-            open_menus = _nautilus_context_menus(application)
-            if not open_menus:
-                return []
-            current_items = _nautilus_menu_items(open_menus[0])
-            return [
-                idx
-                for idx, item in enumerate(current_items)
-                if has_state(item, Atspi.StateType.FOCUSED)
-            ]
-
-        current_focused = focused_indices()
-        while current_focused != [target_index]:
-            if down_presses >= len(menu_items) + 2:
-                dump_accessibility(evidence / "copy-path-menu-focus-failed.txt")
-                raise UiFailure(
-                    f"Nautilus context menu never focused Copy Path item {target_index}: "
-                    f"focused={current_focused!r}"
-                )
-            before_focused = current_focused
-            down_presses += 1
-            event(
-                "qmp-key",
-                request=f"copy-path-menu-down-{down_presses}",
-                key="down",
+        try:
+            target_index, match_strategy, accessible_label = _locate_copy_path_menu_item(
+                menu_items
             )
-            step_deadline = time.monotonic() + 5
-            while time.monotonic() < step_deadline:
-                current_focused = focused_indices()
-                if current_focused != before_focused:
-                    break
-                time.sleep(0.1)
-            else:
-                dump_accessibility(evidence / "copy-path-menu-focus-stalled.txt")
-                raise UiFailure(
-                    "Nautilus context menu focus did not advance after Down: "
-                    f"focused={current_focused!r}"
-                )
-        event("qmp-key", request="copy-path-menu-activate", key="ret")
-        activation_method = "menu-item-qmp-keyboard"
+        except UiFailure:
+            dump_accessibility(evidence / "copy-path-menu-item-missing.txt")
+            raise
 
-    close_deadline = time.monotonic() + 15
-    while time.monotonic() < close_deadline:
-        if not _nautilus_context_menus(application):
-            break
-        time.sleep(0.2)
-    else:
-        dump_accessibility(evidence / "copy-path-menu-still-open.txt")
-        raise UiFailure("Nautilus context menu remained open after activating Copy Path")
+        target_item = menu_items[target_index]
+        event(
+            "copy-path-menu-observed",
+            filename=filename,
+            application=application,
+            extension_library=extension_library,
+            open_method=open_method,
+            match_strategy=match_strategy,
+            accessible_name=accessible_label,
+            menu_item_count=len(menu_items),
+            target_index=target_index,
+            enabled=enabled(target_item),
+            showing=showing(target_item),
+        )
+
+        activation_method = ""
+        down_presses = 0
+        try:
+            if target_item.is_component():
+                item_bounds = target_item.get_extents(Atspi.CoordType.SCREEN)
+                if (
+                    item_bounds.x > 0
+                    and item_bounds.y > 0
+                    and item_bounds.width > 0
+                    and item_bounds.height > 0
+                ):
+                    request_node_click(
+                        target_item,
+                        "copy-path-menu-item-click",
+                        button="left",
+                        semantic_target="copy_path",
+                    )
+                    activation_method = "host-spice-left-click"
+        except Exception:
+            activation_method = ""
+
+        if not activation_method:
+            def focused_indices() -> list[int]:
+                open_menus = _nautilus_context_menus(application)
+                if not open_menus:
+                    return []
+                current_items = _nautilus_menu_items(open_menus[0])
+                return [
+                    idx
+                    for idx, item in enumerate(current_items)
+                    if has_state(item, Atspi.StateType.FOCUSED)
+                ]
+
+            current_focused = focused_indices()
+            while current_focused != [target_index]:
+                if down_presses >= len(menu_items) + 2:
+                    dump_accessibility(evidence / "copy-path-menu-focus-failed.txt")
+                    raise UiFailure(
+                        f"Nautilus context menu never focused Copy Path item {target_index}: "
+                        f"focused={current_focused!r}"
+                    )
+                before_focused = current_focused
+                down_presses += 1
+                event(
+                    "qmp-key",
+                    request=f"copy-path-menu-down-{down_presses}",
+                    key="down",
+                )
+                step_deadline = time.monotonic() + 5
+                while time.monotonic() < step_deadline:
+                    current_focused = focused_indices()
+                    if current_focused != before_focused:
+                        break
+                    time.sleep(0.1)
+                else:
+                    dump_accessibility(evidence / "copy-path-menu-focus-stalled.txt")
+                    raise UiFailure(
+                        "Nautilus context menu focus did not advance after Down: "
+                        f"focused={current_focused!r}"
+                    )
+            event("qmp-key", request="copy-path-menu-activate", key="ret")
+            activation_method = "menu-item-qmp-keyboard"
+
+        close_deadline = time.monotonic() + 15
+        while time.monotonic() < close_deadline:
+            if not _nautilus_context_menus(application):
+                break
+            time.sleep(0.2)
+        else:
+            dump_accessibility(evidence / "copy-path-menu-still-open.txt")
+            raise UiFailure("Nautilus context menu remained open after activating Copy Path")
+    except Exception:
+        _dismiss_open_context_menu()
+        raise
 
     clipboard: dict[str, object] = {}
     clipboard_deadline = time.monotonic() + 5

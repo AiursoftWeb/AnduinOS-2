@@ -840,7 +840,7 @@ class DesktopSessionOracleTests(FeatureOracleCase):
         expected_path = "/home/anduinostest/Downloads/AnduinOS-Image.png"
         library = (
             "/usr/lib/x86_64-linux-gnu/nautilus/extensions-4/"
-            "libnautilus-anduinos-copy-file-path.so"
+            "libnautilus-copy-file-path.so"
         )
         keyboard_passing = self._events(
             {
@@ -982,7 +982,7 @@ class DesktopSessionOracleTests(FeatureOracleCase):
         with self.assertRaisesRegex(TestFailure, "invalid Copy Path menu evidence"):
             _validate_copy_path_events(
                 keyboard_passing.replace(
-                    "libnautilus-anduinos-copy-file-path.so",
+                    "libnautilus-copy-file-path.so",
                     "libnautilus-fileroller.so",
                 ),
                 "AnduinOS-Image.png",
@@ -1090,13 +1090,59 @@ class DesktopSessionOracleTests(FeatureOracleCase):
         with self.assertRaisesRegex(guest_files.UiFailure, "disabled"):
             guest_files._locate_copy_path_menu_item(disabled_extension)
 
-        # When AT-SPI exposes accessible labels, exact English/Chinese labels win first.
+        # Coexistence with another extension (e.g. Disk Snapshots Manager File History)
+        # resolves Copy Path deterministically via its Alt+p mnemonic in either order.
+        coexisting_after = [
+            FakeItem("", sec_open, "Enter"),
+            FakeItem("", sec_ops, "Delete Alt+v"),
+            FakeItem("", sec_ext, ""),
+            FakeItem("", sec_ext, "Alt+p"),
+            FakeItem("", sec_props, "Alt+Enter Alt+r"),
+        ]
+        self.assertEqual(
+            (3, "extensions-section", ""),
+            guest_files._locate_copy_path_menu_item(coexisting_after),
+        )
+        coexisting_before = [
+            FakeItem("", sec_open, "Enter"),
+            FakeItem("", sec_ops, "Delete Alt+v"),
+            FakeItem("", sec_ext, "Alt+p"),
+            FakeItem("", sec_ext, ""),
+            FakeItem("", sec_props, "Alt+Enter Alt+r"),
+        ]
+        self.assertEqual(
+            (2, "extensions-section", ""),
+            guest_files._locate_copy_path_menu_item(coexisting_before),
+        )
+
+        # Multiple unnamed extension items without Alt+p (or duplicate Alt+p) fail closed.
+        ambiguous_extensions = [
+            FakeItem("", sec_open, "Enter"),
+            FakeItem("", sec_ops, "Delete Alt+v"),
+            FakeItem("", sec_ext, ""),
+            FakeItem("", sec_ext, ""),
+            FakeItem("", sec_props, "Alt+Enter Alt+r"),
+        ]
+        with self.assertRaisesRegex(guest_files.UiFailure, "unique Copy Path extension item"):
+            guest_files._locate_copy_path_menu_item(ambiguous_extensions)
+
+        duplicate_mnemonic = [
+            FakeItem("", sec_open, "Enter"),
+            FakeItem("", sec_ops, "Delete Alt+v"),
+            FakeItem("", sec_ext, "Alt+p"),
+            FakeItem("", sec_ext, "Alt+p"),
+            FakeItem("", sec_props, "Alt+Enter Alt+r"),
+        ]
+        with self.assertRaisesRegex(guest_files.UiFailure, r"multiple Alt\+p extension items"):
+            guest_files._locate_copy_path_menu_item(duplicate_mnemonic)
+
+        # When AT-SPI exposes accessible labels (with or without mnemonic), exact labels win first.
         named_zh = [
             FakeItem("打开", sec_open, "Enter"),
-            FakeItem("复制路径", sec_ext, ""),
+            FakeItem("复制路径(P)", sec_ext, "Alt+p"),
             FakeItem("属性", sec_props, "Alt+Enter"),
         ]
         self.assertEqual(
-            (1, "accessible-label", "复制路径"),
+            (1, "accessible-label", "复制路径(P)"),
             guest_files._locate_copy_path_menu_item(named_zh),
         )
