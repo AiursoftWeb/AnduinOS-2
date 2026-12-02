@@ -1809,7 +1809,7 @@ runuser() {{ printf '0\\n'; }}
 
         for pro_entitlement, expected_state, marker_snippet in (
             (False, "community", "test ! -e /etc/anduinos/pro-edition"),
-            (True, "pro_unactivated", "test -f /etc/anduinos/pro-edition"),
+            (True, "pro-unactivated", "test -f /etc/anduinos/pro-edition"),
         ):
             with self.subTest(pro_entitlement=pro_entitlement):
                 script = _about_license_contract_script(pro_entitlement)

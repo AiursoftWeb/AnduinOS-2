@@ -927,7 +927,7 @@ def _about_license_contract_script(pro_entitlement: bool = False) -> str:
             "test ! -L /etc/anduinos/pro-edition\n"
             'test "$(stat -c \'%a\' /etc/anduinos/pro-edition)" = 644'
         )
-        expected_state = "pro_unactivated"
+        expected_state = "pro-unactivated"
         expected_is_pro = "True"
     else:
         marker_check = "test ! -e /etc/anduinos/pro-edition"
