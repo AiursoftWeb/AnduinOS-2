@@ -49,6 +49,7 @@ ALIASES = {
     "network": ("Connect to the Internet", "连接到互联网"),
     "keyboard": ("Keyboard Layout", "键盘布局"),
     "software": ("Updates and Drivers", "更新和驱动程序"),
+    "edition": ("Choose Your Edition", "选择 AnduinOS 版本"),
     "disk": ("Select Installation Disk", "选择安装磁盘"),
     "strategy": ("Choose Installation Method", "选择安装方式"),
     "advanced_storage": ("Advanced: Manual Partitioning", "高级：手动分区"),

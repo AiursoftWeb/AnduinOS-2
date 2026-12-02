@@ -19,7 +19,8 @@ export LOCPATH="$probe_locale"
 python3 -c 'import locale; locale.setlocale(locale.LC_ALL, "hr_HR.UTF-8")'
 failed=0
 for app in ufwall-gtk swapcontrol-gtk anduinos-yubikey-manager \
-    anduinos-btrfs-snapshots-manager anduinos-control-panel; do
+    anduinos-btrfs-snapshots-manager anduinos-control-panel \
+    aosver anduinos-license; do
     status=0
     output=$(env LC_ALL=hr_HR.UTF-8 LANG=hr_HR.UTF-8 LANGUAGE=hr \
         timeout --kill-after=2s 10s "$app" --help 2>&1) || status=$?

@@ -1802,3 +1802,27 @@ runuser() {{ printf '0\\n'; }}
             self.assertEqual(0, restore.returncode, restore.stdout)
             self.assertEqual(original, config.read_text(encoding="utf-8"))
             self.assertIn("byte-for-byte-restored=yes", restore.stdout)
+
+    def test_about_license_contract_script_is_valid_bash_and_checks_no_desktop_or_daemon(self):
+        from assertions.install import _about_license_contract_script
+        from assertions.desktop.session import _locale_fallback_script
+
+        script = _about_license_contract_script()
+        syntax = subprocess.run(
+            ["bash", "-n"],
+            input=script,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        self.assertIn("anduinos-about", script)
+        self.assertIn("test -x /usr/bin/aosver", script)
+        self.assertIn("test -x /usr/bin/anduinos-license", script)
+        self.assertIn(r"! dpkg-query -L anduinos-about | grep -Eq '\.desktop$'", script)
+        self.assertIn("systemctl list-unit-files --no-legend '*license*' '*aosver*'", script)
+        self.assertIn("aosver', '--json'", script)
+
+        locale_script = _locale_fallback_script()
+        self.assertIn("aosver", locale_script)
+        self.assertIn("anduinos-license", locale_script)
