@@ -614,6 +614,15 @@ def install(config: dict[str, object], evidence: Path) -> None:
         find("offline_base")
     click("next")
 
+    next_page = find_candidates(
+        ALIASES["edition"] + ALIASES["disk"],
+        label="edition selection or installation disk",
+        timeout=120,
+    )
+    if matches(next_page, ALIASES["edition"]):
+        event("page", page="edition", accessible_name=name(next_page))
+        dump_accessibility(evidence / "edition.txt")
+        click("next")
     wait_page("disk", 120)
     disk_node = None
     disk_target = None
