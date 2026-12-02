@@ -376,13 +376,14 @@ def exercise_voice_activation(evidence: Path, phase: str) -> None:
     if settings.get_string('recognition-backend') != 'auto':
         raise UiFailure('Voice test requires the production automatic backend default')
     # A real PipeWire source replaces unavailable physical VM microphones only.
+    # In soundcard-less QEMU guests (-nodefaults), node.always-process=true lets
+    # PipeWire's Dummy-Driver clock continuous frames without /dev/snd hardware.
     # The production daemon, worker, models and benchmark remain unmodified.
     audio_log = (evidence / f'{phase}-audio.log').open('w')
     audio = subprocess.Popen(['pw-loopback',
-        '--capture-props=media.class=Audio/Sink node.name=acceptance_voice_sink',
-        '--playback-props=media.class=Audio/Source node.name=acceptance_voice_source'],
+        '--capture-props=media.class=Audio/Sink node.name=acceptance_voice_sink node.always-process=true',
+        '--playback-props=media.class=Audio/Source node.name=acceptance_voice_source node.always-process=true'],
         stdout=audio_log, stderr=audio_log)
-    silence = None
     play = None
     target_proc = None
     target_log = None
@@ -425,19 +426,6 @@ def exercise_voice_activation(evidence: Path, phase: str) -> None:
         Gio.Settings.sync()
         if autohide_e2e:
             assert dtp is not None and saved_dtp is not None
-            silence = subprocess.Popen(
-                [
-                    'pw-cat',
-                    '-p',
-                    '--target=acceptance_voice_sink',
-                    '--rate=16000',
-                    '--channels=1',
-                    '--format=s16',
-                    '/dev/zero',
-                ],
-                stdout=audio_log,
-                stderr=audio_log,
-            )
             _configure_top_autohide_panel(dtp, bus)
             spin(_has_top_shell_panel, 10)
             target_state_path.unlink(missing_ok=True)
@@ -558,8 +546,9 @@ def exercise_voice_activation(evidence: Path, phase: str) -> None:
         if not first and cache.read_bytes() != before:
             raise UiFailure(f'{phase}: cached selection was rewritten')
         (evidence / f'{phase}-performance.json').write_bytes(cache.read_bytes())
+        stop_index = len(states)
         event('qmp-key', request=f'voice-{phase}-stop', key='meta_l-h')
-        spin(lambda: any(state in ('idle', 'ready') for state in states[states.index('listening') + 1:]))
+        spin(lambda: any(state in ('idle', 'ready') for state in states[stop_index:]))
         if autohide_e2e:
             assert target_proc is not None and dtp is not None and saved_dtp is not None
             last_target = {}
@@ -610,10 +599,10 @@ def exercise_voice_activation(evidence: Path, phase: str) -> None:
         bus.signal_unsubscribe(subscription)
         settings.set_string('microphone', old_microphone)
         Gio.Settings.sync()
-        for child in (play, silence, target_proc, audio):
+        for child in (play, target_proc, audio):
             if child is not None and child.poll() is None:
                 child.terminate()
-        for child in (play, silence, target_proc, audio):
+        for child in (play, target_proc, audio):
             if child is not None:
                 try:
                     child.wait(timeout=15)
