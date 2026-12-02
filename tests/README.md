@@ -481,9 +481,13 @@ The `voice-typing` installed-system suite runs on both architectures using
 through Control Panel and its real authorization dialog, logs out and back in
 through GDM, then sends Super+H through QMP. The native daemon must calibrate on
 its first start, reach listening with the Shell overlay, and persist a valid
-selection. A second invocation and another login after changing the recognition
-language must reach listening without calibration or rewriting that cache.
-D-Bus transitions, cache snapshots, package versions, keyboard requests and
-screenshots are retained. A PipeWire virtual microphone supplies silence in the
-VM; this check covers installation, activation and caching, not physical audio
-hardware or transcription accuracy. Package/download errors fail the check.
+selection. The `repeat` activation enables Dash to Panel auto-hide at `TOP`,
+verifies overlay clearance (`y >= 52`) and `Main.uiGroup` Z-order above the top
+panel, clicks unobstructed DING desktop space so `Desktop Icons` steals focus from
+a `Gtk.TextView` window, plays the packaged `en-short.wav` into `acceptance_voice_sink`,
+requires the reactivated `Gtk.TextView` to receive the transcribed English sentence,
+and restores taskbar settings in `finally`. Another login after changing the
+recognition language must reach listening without calibration or rewriting that
+cache. D-Bus transitions, cache snapshots, package versions, keyboard/pointer
+requests and screenshots are retained; physical microphone hardware is not required.
+Package/download errors fail the check.

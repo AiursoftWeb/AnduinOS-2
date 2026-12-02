@@ -902,4 +902,161 @@ def _validate_store_search_events(output: str, app_name: str = "Inkscape") -> No
         raise TestFailure(f"{app_name} search and Software navigation are out of order")
 
 
+def _validate_voice_activation_events(output: str, phase: str) -> dict[str, object]:
+    if phase not in {"first", "repeat", "relogin"}:
+        raise TestFailure(f"Unsupported voice activation phase: {phase!r}")
+    events = _all_event_objects(output)
+    context = f"Voice activation ({phase})"
+    ready_index, _ = _one_event(
+        events,
+        context=context,
+        event="voice-overlay-ready",
+        phase=phase,
+    )
+    start_index, _ = _one_event(
+        events,
+        context=context,
+        event="qmp-key",
+        request=f"voice-{phase}-start",
+        key="meta_l-h",
+    )
+    stop_index, _ = _one_event(
+        events,
+        context=context,
+        event="qmp-key",
+        request=f"voice-{phase}-stop",
+        key="meta_l-h",
+    )
+    done_index, done = _one_event(
+        events,
+        context=context,
+        event="voice-activation",
+        phase=phase,
+        status="passed",
+    )
+    states = done.get("states")
+    if (
+        not isinstance(states, list)
+        or "listening" not in states
+        or "error" in states
+        or (("calibrating" in states) != (phase == "first"))
+    ):
+        raise TestFailure(f"{context} reported an invalid daemon state sequence")
+    if not ready_index < start_index < stop_index < done_index:
+        raise TestFailure(f"{context} events are out of order")
+    if phase != "repeat":
+        return done
+
+    click_index, click_event = _one_event(
+        events,
+        context=context,
+        event="qmp-click",
+        request="voice-repeat-focus-ding",
+        target="desktop-background",
+        role="frame",
+        application="gjs",
+        button="left",
+    )
+    ding_bounds = click_event.get("bounds")
+    if (
+        not str(click_event.get("accessible_name", "")).startswith("Desktop Icons")
+        or not isinstance(ding_bounds, list)
+        or len(ding_bounds) != 4
+        or any(
+            isinstance(value, bool) or not isinstance(value, int)
+            for value in ding_bounds
+        )
+        or ding_bounds[2] < 320
+        or ding_bounds[3] < 240
+    ):
+        raise TestFailure("Voice repeat did not click a valid DING desktop frame")
+    defocused_index, defocused = _one_event(
+        events,
+        context=context,
+        event="voice-ding-defocused",
+        phase="repeat",
+        target_active=False,
+        target_visible=True,
+    )
+    if not str(defocused.get("ding_frame", "")).startswith("Desktop Icons"):
+        raise TestFailure("Voice repeat did not verify DING focus steal")
+    overlay_index, overlay = _one_event(
+        events,
+        context=context,
+        event="voice-autohide-top-overlay",
+        phase="repeat",
+        intellihide=True,
+        position="TOP",
+    )
+    overlay_bounds = overlay.get("overlay_bounds")
+    voice_ui_index = overlay.get("voice_ui_index")
+    top_panel_indices = overlay.get("top_panel_indices")
+    max_panel_bottom = overlay.get("max_panel_bottom")
+    if (
+        not isinstance(overlay_bounds, list)
+        or len(overlay_bounds) != 4
+        or any(
+            isinstance(value, bool) or not isinstance(value, int)
+            for value in overlay_bounds
+        )
+        or overlay_bounds[1] < 52
+        or overlay_bounds[2] < 200
+        or overlay_bounds[3] < 32
+        or isinstance(voice_ui_index, bool)
+        or not isinstance(voice_ui_index, int)
+        or not isinstance(top_panel_indices, list)
+        or not top_panel_indices
+        or any(
+            isinstance(value, bool) or not isinstance(value, int)
+            for value in top_panel_indices
+        )
+        or voice_ui_index <= max(top_panel_indices)
+        or isinstance(max_panel_bottom, bool)
+        or not isinstance(max_panel_bottom, int)
+        or not 24 <= max_panel_bottom <= overlay_bounds[1]
+    ):
+        raise TestFailure(
+            "Voice overlay violated top auto-hide geometry or Z-order contract"
+        )
+    dictation_index, dictation = _one_event(
+        events,
+        context=context,
+        event="voice-autohide-dictation",
+        phase="repeat",
+        sample="en-short.wav",
+        target_reactivated=True,
+    )
+    expected_words = dictation.get("expected_words")
+    observed_words = dictation.get("observed_words")
+    if (
+        not isinstance(expected_words, list)
+        or len(expected_words) < 5
+        or any(not isinstance(word, str) or not word for word in expected_words)
+        or observed_words != expected_words
+    ):
+        raise TestFailure(
+            "Voice repeat dictation did not deliver the expected English sentence"
+        )
+    restored_index, _ = _one_event(
+        events,
+        context=context,
+        event="voice-taskbar-restored",
+        phase="repeat",
+        restored=True,
+    )
+    if not (
+        ready_index
+        < click_index
+        < defocused_index
+        < start_index
+        < overlay_index
+        < stop_index
+        < dictation_index
+        < restored_index
+        < done_index
+    ):
+        raise TestFailure("Voice repeat auto-hide E2E events are out of order")
+    return done
+
+
 __all__ = tuple(name for name in globals() if name.startswith("_"))
