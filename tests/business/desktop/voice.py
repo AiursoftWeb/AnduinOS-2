@@ -33,6 +33,8 @@ class VoiceChecks:
             if not any(e.get('event') == expected_event and e.get('status') == 'passed'
                        and (not phase or e.get('phase') == phase) for e in events):
                 raise TestFailure(f'Missing completion evidence for {mode} {phase}')
+            if mode == 'voice-activation':
+                _validate_voice_activation_events(result.stdout, phase)
             vm.screenshot(f'voice-{phase or "installed"}')
 
         def relogin() -> None:

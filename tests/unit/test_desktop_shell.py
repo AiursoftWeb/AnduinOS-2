@@ -397,3 +397,112 @@ class DesktopShellOracleTests(FeatureOracleCase):
             _validate_store_search_events(
                 passing.replace('"application": "gnome-software"', '"application": "firefox"')
             )
+
+    def test_voice_activation_oracle_requires_top_autohide_ding_dictation_in_repeat(self):
+        first_passing = self._events(
+            {"event": "voice-overlay-ready", "phase": "first", "state": "closed"},
+            {"event": "qmp-key", "request": "voice-first-start", "key": "meta_l-h"},
+            {"event": "qmp-key", "request": "voice-first-stop", "key": "meta_l-h"},
+            {
+                "event": "voice-activation",
+                "phase": "first",
+                "status": "passed",
+                "states": ["calibrating", "listening", "ready"],
+            },
+        )
+        _validate_voice_activation_events(first_passing, "first")
+        with self.assertRaisesRegex(TestFailure, "invalid daemon state sequence"):
+            _validate_voice_activation_events(
+                first_passing.replace('"calibrating", ', ""), "first"
+            )
+
+        words = [
+            "some",
+            "festivals",
+            "have",
+            "special",
+            "camping",
+            "areas",
+            "for",
+            "families",
+            "with",
+            "young",
+            "children",
+        ]
+        repeat_passing = self._events(
+            {"event": "voice-overlay-ready", "phase": "repeat", "state": "ready"},
+            {
+                "event": "qmp-click",
+                "request": "voice-repeat-focus-ding",
+                "target": "desktop-background",
+                "accessible_name": "Desktop Icons 0",
+                "role": "frame",
+                "application": "gjs",
+                "button": "left",
+                "x_px": 1216.0,
+                "y_px": 736.0,
+                "bounds": [0, 48, 1280, 752],
+            },
+            {
+                "event": "voice-ding-defocused",
+                "phase": "repeat",
+                "target_title": "AnduinOS Voice Dictation Target",
+                "target_active": False,
+                "target_visible": True,
+                "ding_frame": "Desktop Icons 0",
+            },
+            {"event": "qmp-key", "request": "voice-repeat-start", "key": "meta_l-h"},
+            {
+                "event": "voice-autohide-top-overlay",
+                "phase": "repeat",
+                "intellihide": True,
+                "position": "TOP",
+                "overlay_bounds": [380, 52, 520, 48],
+                "voice_ui_index": 15,
+                "top_panel_indices": [2],
+                "top_panel_bounds": [[0, 0, 1280, 48]],
+                "max_panel_bottom": 48,
+            },
+            {"event": "qmp-key", "request": "voice-repeat-stop", "key": "meta_l-h"},
+            {
+                "event": "voice-autohide-dictation",
+                "phase": "repeat",
+                "sample": "en-short.wav",
+                "expected_text": "Some festivals have special camping areas for families with young children.",
+                "observed_text": "Some festivals have special camping areas for families with young children.",
+                "expected_words": words,
+                "observed_words": words,
+                "target_reactivated": True,
+            },
+            {"event": "voice-taskbar-restored", "phase": "repeat", "restored": True},
+            {
+                "event": "voice-activation",
+                "phase": "repeat",
+                "status": "passed",
+                "states": ["listening", "transcribing", "ready"],
+            },
+        )
+        _validate_voice_activation_events(repeat_passing, "repeat")
+        with self.assertRaisesRegex(TestFailure, "geometry or Z-order"):
+            _validate_voice_activation_events(
+                repeat_passing.replace(
+                    '"overlay_bounds": [380, 52, 520, 48]',
+                    '"overlay_bounds": [380, 8, 520, 48]',
+                ),
+                "repeat",
+            )
+        with self.assertRaisesRegex(TestFailure, "geometry or Z-order"):
+            _validate_voice_activation_events(
+                repeat_passing.replace('"voice_ui_index": 15', '"voice_ui_index": 1'),
+                "repeat",
+            )
+        with self.assertRaisesRegex(TestFailure, "expected English sentence"):
+            _validate_voice_activation_events(
+                repeat_passing.replace('"observed_words": [', '"observed_words": ["wrong", '),
+                "repeat",
+            )
+        with self.assertRaisesRegex(TestFailure, "exactly one semantic event"):
+            _validate_voice_activation_events(
+                repeat_passing.replace('"restored": true', '"restored": false'),
+                "repeat",
+            )
