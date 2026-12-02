@@ -796,7 +796,7 @@ printf 'graphical-target=active\\ngdm=active\\ndpkg-audit=clean\\n'
 """
     _record(console, common, evidence / "installed-common.txt")
     _assert_boot_packages(console, architecture, evidence)
-    _assert_about_license_contract(console, evidence)
+    _assert_about_license_contract(console, scenario, evidence)
     _assert_optional_software(console, scenario, username, evidence)
     _assert_automatic_login_configuration(console, scenario, username, evidence)
     _assert_secure_boot(console, scenario, evidence)
@@ -920,8 +920,21 @@ def _assert_boot_packages(
     )
 
 
-def _about_license_contract_script() -> str:
-    return r"""
+def _about_license_contract_script(pro_entitlement: bool = False) -> str:
+    if pro_entitlement:
+        marker_check = (
+            "test -f /etc/anduinos/pro-edition\n"
+            "test ! -L /etc/anduinos/pro-edition\n"
+            'test "$(stat -c \'%a\' /etc/anduinos/pro-edition)" = 644'
+        )
+        expected_state = "pro_unactivated"
+        expected_is_pro = "True"
+    else:
+        marker_check = "test ! -e /etc/anduinos/pro-edition"
+        expected_state = "community"
+        expected_is_pro = "False"
+    return (
+        r"""
 set -euo pipefail
 dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' anduinos-about | grep '^ii '
 test -x /usr/bin/aosver
@@ -933,36 +946,39 @@ test -s /usr/share/polkit-1/actions/com.anduinos.LicenseClient.policy
 ! dpkg-query -L anduinos-about | grep -Eq '\.desktop$'
 ! find /usr/share/applications -maxdepth 1 \( -iname '*aosver*' -o -iname '*anduinos-about*' \) | grep -q .
 ! systemctl list-unit-files --no-legend '*license*' '*aosver*' 2>/dev/null | grep -q .
-test ! -e /etc/anduinos/pro-edition
-test ! -e /etc/anduinos/license-signed.json
+"""
+        + marker_check
+        + "\n"
+        + f"""test ! -e /etc/anduinos/license-signed.json
 test ! -e /etc/anduinos/license-unsigned.bin
 python3 - <<'ABOUT'
 import json, subprocess
 raw = subprocess.check_output(['aosver', '--json'], text=True)
 data = json.loads(raw)
-assert data['state'] == 'community', data
+assert data['state'] == '{expected_state}', data
 assert data['licensed'] is False, data
-assert data['is_pro_edition'] is False, data
+assert data['is_pro_edition'] is {expected_is_pro}, data
 assert data['has_saved_code'] is False, data
 assert data['hardware_mismatch'] is False, data
 assert isinstance(data.get('os_version'), str) and data['os_version'], data
 assert isinstance(data.get('kernel'), str) and data['kernel'], data
 print('aosver-json-state=' + data['state'])
 ABOUT
-printf 'anduinos-about-contract=passed\n'
+printf 'anduinos-about-contract=passed\\n'
 """
+    )
 
 
 def _assert_about_license_contract(
     console: SerialConsole,
+    scenario: Scenario,
     evidence: Path,
 ) -> None:
     _record(
         console,
-        _about_license_contract_script(),
+        _about_license_contract_script(scenario.pro_entitlement),
         evidence / "installed-about-license.txt",
     )
-
 
 def assert_factory_recovery_contract(
     console: SerialConsole,
