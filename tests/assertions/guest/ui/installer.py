@@ -567,7 +567,12 @@ def install(config: dict[str, object], evidence: Path) -> None:
 
     firmware = str(config["firmware"])
     network = str(config["network"])
-    next_page = "secure_boot" if firmware == "uefi-nosb" else "keyboard"
+    if firmware == "uefi-nosb":
+        next_page = "secure_boot"
+    elif firmware == "bios":
+        next_page = "uefi_recommendation"
+    else:
+        next_page = "keyboard"
     node = find_candidates(
         ALIASES[next_page] + ALIASES["firmware_complete"],
         label="firmware detection or its next page", timeout=60,
@@ -579,6 +584,9 @@ def install(config: dict[str, object], evidence: Path) -> None:
             click("firmware_continue")
     if firmware == "uefi-nosb":
         wait_page("secure_boot")
+        click("skip")
+    elif firmware == "bios":
+        wait_page("uefi_recommendation")
         click("skip")
     # Confirm/apply the physical keyboard before any Wi-Fi password dialog.
     wait_page("keyboard")
