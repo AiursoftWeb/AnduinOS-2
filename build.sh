@@ -270,6 +270,17 @@ function export_anduinos_payload() {
     judge "Generate manifest for filesystem-desktop"
 
     print_ok "Compressing the single root filesystem as /LiveOS/rootfs.squashfs..."
+    # Keep SquashFS + ZSTD level 19 + 1 MiB blocks (benchmarked 2026-12):
+    # - EROFS (ZSTD / LZMA / LZ4HC) was evaluated on the same frozen rootfs and
+    #   rejected: slower builds, worse installer extraction, experimental tooling
+    #   issues, and high migration cost across Dracut/installer/recovery components.
+    # - Smaller SquashFS block sizes (512K / 256K / 128K) improved synthetic 4 KiB
+    #   sparse random-read microbenchmarks, but 183 full Live ISO VM tests (NVMe +
+    #   throttled USB 3.0/2.0 profiles + full UEFI/SB install) showed no real-world
+    #   desktop boot (<1% delta) or install speedup: real Live boot densely reads
+    #   ~550-620 MiB with kernel readahead, while smaller blocks inflate the ISO by
+    #   +34-73 MiB (+1.5-3.2%), slow USB media-check (+0.9-3.0 s), and increase
+    #   boot block I/O operations by +15-44%.
     sudo mksquashfs new_building_os image/LiveOS/rootfs.squashfs \
         -noappend -no-duplicates -no-recovery \
         -wildcards -b 1M \
