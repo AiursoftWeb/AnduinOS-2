@@ -46,6 +46,10 @@ ALIASES = {
         "AnduinOS supports Secure Boot",
         "AnduinOS 支持安全启动",
     ),
+    "uefi_recommendation": (
+        "Switch to UEFI boot mode",
+        "切换为 UEFI 启动模式",
+    ),
     "network": ("Connect to the Internet", "连接到互联网"),
     "keyboard": ("Keyboard Layout", "键盘布局"),
     "software": ("Updates and Drivers", "更新和驱动程序"),

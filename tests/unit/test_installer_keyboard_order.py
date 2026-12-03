@@ -39,6 +39,7 @@ class InstallerKeyboardOrderTests(unittest.TestCase):
                     'name': lambda _node: 'Choose Your Edition',
                     'dump_accessibility': Mock(),
                     'ALIASES': {
+                        'uefi_recommendation': ('Switch to UEFI boot mode',),
                         'keyboard': ('Keyboard',),
                         'firmware_complete': ('Complete',),
                         'edition': ('Choose Your Edition',),
@@ -96,6 +97,7 @@ class InstallerKeyboardOrderTests(unittest.TestCase):
                 'name': lambda _node: 'Choose Your Edition',
                 'dump_accessibility': lambda path: dumped.append(path.name),
                 'ALIASES': {
+                    'uefi_recommendation': ('Switch to UEFI boot mode',),
                     'keyboard': ('Keyboard',),
                     'firmware_complete': ('Complete',),
                     'edition': ('Choose Your Edition',),
@@ -115,3 +117,59 @@ class InstallerKeyboardOrderTests(unittest.TestCase):
             self.assertEqual(events[edition + 1], ('click', 'next'))
             self.assertLess(edition, disk)
             self.assertEqual(dumped, ['edition.txt'])
+
+    def test_bios_requires_and_skips_uefi_recommendation_before_keyboard(self):
+        source = Path(__file__).parents[1] / 'assertions/guest/ui/installer.py'
+        tree = ast.parse(source.read_text())
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef) and node.name == 'install')
+        with tempfile.TemporaryDirectory() as directory:
+            events = []
+            candidate_calls = []
+
+            def wait_page(page, *_args):
+                events.append(('page', page))
+                if page == 'disk':
+                    raise StopIteration
+
+            def find_candidates(candidates, **_kwargs):
+                candidate_calls.append(tuple(candidates))
+                return 'page-node'
+
+            namespace = {
+                'Path': SimpleNamespace(home=lambda: Path(directory)),
+                'launch_installer': Mock(),
+                'choose_chinese': Mock(),
+                'click': lambda key: events.append(('click', key)),
+                'find_candidates': find_candidates,
+                'matches': lambda *_args: False,
+                'wait_page': wait_page,
+                'connect_wifi_from_installer': Mock(),
+                'assert_toggle': Mock(),
+                'set_toggle': Mock(),
+                'find': Mock(),
+                'event': Mock(),
+                'name': lambda _node: 'Switch to UEFI boot mode',
+                'dump_accessibility': Mock(),
+                'ALIASES': {
+                    'uefi_recommendation': ('Switch to UEFI boot mode',),
+                    'keyboard': ('Keyboard',),
+                    'firmware_complete': ('Complete',),
+                    'edition': ('Choose Your Edition',),
+                    'disk': ('Select Installation Disk',),
+                },
+            }
+            exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), namespace)
+            with self.assertRaises(StopIteration):
+                namespace['install'](
+                    {'firmware': 'bios', 'network': 'offline',
+                     'rime': False, 'online_features': False},
+                    Path(directory))
+            self.assertEqual(
+                candidate_calls[0],
+                ('Switch to UEFI boot mode', 'Complete'),
+            )
+            uefi = events.index(('page', 'uefi_recommendation'))
+            keyboard = events.index(('page', 'keyboard'))
+            self.assertEqual(events[uefi + 1], ('click', 'skip'))
+            self.assertLess(uefi, keyboard)
