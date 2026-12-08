@@ -58,6 +58,7 @@ class StorageMode(str, Enum):
     COEXISTENCE_SHARED_ESP = "coexistence-shared-esp"
     COEXISTENCE_SEPARATE_ESP = "coexistence-separate-esp"
     COEXISTENCE_EXT4_SHRINK = "coexistence-ext4-shrink"
+    WINDOWS_BOOTNEXT = "windows-bootnext"
 
     @property
     def coexistence(self) -> bool:
@@ -66,6 +67,10 @@ class StorageMode(str, Enum):
             StorageMode.COEXISTENCE_SEPARATE_ESP,
             StorageMode.COEXISTENCE_EXT4_SHRINK,
         )
+
+    @property
+    def windows_bootnext(self) -> bool:
+        return self is StorageMode.WINDOWS_BOOTNEXT
 
 
 @dataclass(frozen=True)
@@ -314,6 +319,19 @@ def _load_scenario(value: object) -> Scenario:
         raise ConfigurationError(
             f"{identifier}: coexistence requires uefi-nosb, offline, "
             "temporary Live, Btrfs (ext4 for the shrink case), 112 GiB, and normal desktop login"
+        )
+    if storage_mode.windows_bootnext and (
+        firmware is not Firmware.UEFI_SECURE_BOOT
+        or network is not Network.OFFLINE
+        or filesystem is not Filesystem.EXT4
+        or live_mode is not LiveMode.TEMPORARY
+        or disk_gib != 64
+        or value["desktop_contracts"]
+        or value["automatic_login"]
+    ):
+        raise ConfigurationError(
+            f"{identifier}: windows-bootnext requires uefi-sb, offline, "
+            "temporary Live, ext4, 64 GiB, and normal desktop login"
         )
     boot_entry_loss = value.get("boot_entry_loss", False)
     if type(boot_entry_loss) is not bool or (boot_entry_loss and (

@@ -679,7 +679,7 @@ def install(config: dict[str, object], evidence: Path) -> None:
     filesystem = str(config["filesystem"])
     if str(config.get("storage_mode")) == "manual-small-disk":
         configure_manual_small_disk(config, evidence)
-    elif str(config.get("storage_mode", "")).startswith("coexistence-"):
+    elif str(config.get("storage_mode", "")).startswith("coexistence-") or str(config.get("storage_mode")) == "windows-bootnext":
         from .coexistence import configure_coexistence
 
         if not configure_coexistence(config, evidence):
@@ -727,7 +727,7 @@ def install(config: dict[str, object], evidence: Path) -> None:
     click_button("install")
     confirmation_dialog = (
         "manual_layout_confirmation"
-        if str(config.get("storage_mode")) == "manual-small-disk"
+        if str(config.get("storage_mode")) in ("manual-small-disk", "windows-bootnext")
         or str(config.get("storage_mode", "")).startswith("coexistence-")
         else "erase_disk_confirmation"
     )

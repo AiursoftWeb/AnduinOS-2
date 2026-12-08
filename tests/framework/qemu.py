@@ -47,6 +47,8 @@ class QemuConfig:
     live_media: Path | None = None
     live_media_usb: bool = False
     restrict_network: bool = False
+    tpm: bool = False
+    tpm_state_dir: Path | None = None
 
 
 class QemuVm:
@@ -57,6 +59,7 @@ class QemuVm:
         self.serial: SerialConsole | None = None
         self._runtime: tempfile.TemporaryDirectory[str] | None = None
         self._log = None
+        self._swtpm: subprocess.Popen[bytes] | None = None
         self._live_media_attached = False
 
     @property
@@ -124,6 +127,50 @@ class QemuVm:
         except BaseException:
             destination.unlink(missing_ok=True)
             raise
+
+    def _start_swtpm(self, runtime: Path, stem: str) -> Path:
+        swtpm_bin = shutil.which("swtpm")
+        if swtpm_bin is None:
+            raise ConfigurationError(
+                "Required executable is missing: swtpm (install swtpm)"
+            )
+        state_dir = self.config.tpm_state_dir or (self.config.artifacts / "tpm-state")
+        state_dir.mkdir(parents=True, exist_ok=True)
+        state_dir.chmod(0o700)
+        sock_path = runtime / "swtpm.sock"
+        log_path = self.config.artifacts / f"swtpm-{stem}.log"
+        self._swtpm = subprocess.Popen(
+            [
+                swtpm_bin,
+                "socket",
+                "--tpmstate",
+                f"dir={state_dir}",
+                "--ctrl",
+                f"type=unixio,path={sock_path}",
+                "--tpm2",
+                "--log",
+                f"file={log_path},level=1",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            preexec_fn=parent_death_preexec(),
+        )
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if sock_path.exists():
+                return sock_path
+            if self._swtpm.poll() is not None:
+                detail = (
+                    log_path.read_text(encoding="utf-8", errors="replace").strip()
+                    if log_path.exists()
+                    else ""
+                )
+                raise ConfigurationError(
+                    f"swtpm exited prematurely with code {self._swtpm.returncode}: {detail}"
+                )
+            time.sleep(0.05)
+        raise ConfigurationError(f"swtpm control socket did not appear: {sock_path}")
 
     def command(self, *, attach_iso: bool) -> list[str]:
         cfg = self.config
@@ -226,6 +273,21 @@ class QemuVm:
                 "-drive",
                 f"if=pflash,format=raw,file={cfg.variables}",
             ]
+        if cfg.tpm:
+            tpm_sock = runtime / "swtpm.sock"
+            tpm_device = (
+                "tpm-tis,tpmdev=tpm0"
+                if cfg.architecture is Architecture.AMD64
+                else "tpm-tis-device,tpmdev=tpm0"
+            )
+            command += [
+                "-chardev",
+                f"socket,id=chrtpm,path={tpm_sock}",
+                "-tpmdev",
+                "emulator,id=tpm0,chardev=chrtpm",
+                "-device",
+                tpm_device,
+            ]
         if attach_iso:
             if cfg.live_media is None:
                 command += [
@@ -259,6 +321,8 @@ class QemuVm:
         serial_path = runtime / "serial.sock"
         self.config.artifacts.mkdir(parents=True, exist_ok=True)
         stem = phase or ("live" if attach_iso else "installed")
+        if self.config.tpm:
+            self._start_swtpm(runtime, stem)
         log_path = self.config.artifacts / f"qemu-{stem}.log"
         self._log = log_path.open("wb")
         command = self.command(attach_iso=attach_iso)
@@ -363,6 +427,25 @@ class QemuVm:
                 raise ProtocolError("QEMU remained alive after SIGKILL")
             self.process = None
         self._live_media_attached = False
+
+        swtpm = self._swtpm
+        self._swtpm = None
+        if swtpm is not None:
+            if swtpm.poll() is None:
+                try:
+                    swtpm.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        swtpm.terminate()
+                        swtpm.wait(timeout=3)
+                    except (subprocess.TimeoutExpired, OSError):
+                        pass
+                except OSError:
+                    pass
+                finally:
+                    if swtpm.poll() is None:
+                        swtpm.kill()
+                        swtpm.wait(timeout=3)
 
         serial = self.serial
         self.serial = None

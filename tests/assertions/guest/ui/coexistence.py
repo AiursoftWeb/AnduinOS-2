@@ -289,7 +289,7 @@ def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
         focus_partition_creator()
         set_numeric_value("partition_size", size)
         click_button("add_partition")
-    if shrinking:
+    if shrinking or str(config.get("filesystem")) == "ext4":
         select_ext4_root()
     dump_accessibility(evidence / "manual-coexistence-layout.txt")
     find("next", timeout=30, require_enabled=True)

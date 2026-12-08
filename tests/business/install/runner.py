@@ -9,9 +9,11 @@ from .files import FileIntegrationChecks
 from .journal import JournalChecks
 from .phases import InstallationPhases
 from .coexistence import CoexistenceChecks
+from .windows_bootnext import WindowsBootNextChecks
 
 
 class ScenarioRunner(
+    WindowsBootNextChecks,
     CoexistenceChecks,
     AccessChecks,
     BootChecks,
@@ -133,6 +135,17 @@ class ScenarioRunner(
             vm.create_disk()
             vm.create_live_media()
             self._write_manifest(scenario, vm.config, artifacts)
+            if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
+                if promote:
+                    raise TestFailure(
+                        "Windows BootNext disks cannot be desktop-suite bases"
+                    )
+                self._run_windows_bootnext(vm, scenario, artifacts)
+                self._assert_check_completion(scenario)
+                passed = True
+                return ScenarioResult(
+                    scenario.id, "passed", time.monotonic() - started, artifacts
+                )
             if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).coexistence:
                 if promote:
                     raise TestFailure("Coexistence disks cannot be desktop-suite bases")
@@ -311,6 +324,9 @@ class ScenarioRunner(
             variables = copy_variables(selection, artifacts / "uefi-vars.fd")
         qemu_binary, acceleration = resolve_qemu(self.architecture)
         storage = self._scenario_disk_storage(scenario)
+        use_tpm = getattr(
+            scenario, "storage_mode", StorageMode.AUTOMATIC
+        ).windows_bootnext
         config = QemuConfig(
             architecture=self.architecture,
             firmware=scenario.firmware,
@@ -332,6 +348,8 @@ class ScenarioRunner(
                 if scenario.live_mode is LiveMode.PERSISTENT
                 else None
             ),
+            tpm=use_tpm,
+            tpm_state_dir=(artifacts / "tpm-state") if use_tpm else None,
         )
         return QemuVm(config)
 
@@ -376,6 +394,7 @@ class ScenarioRunner(
                     if config.firmware_selection is not None
                     else None
                 ),
+                "tpm": config.tpm,
             },
         }
         (artifacts / "manifest.json").write_text(
