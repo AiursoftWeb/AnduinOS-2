@@ -51,6 +51,8 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
         "installer-ui",
         "target-boot-files",
     ]
+    if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
+        checks.insert(0, "windows.oracle-baseline")
     if scenario.network is Network.OFFLINE:
         checks.insert(checks.index("live-boot") + 1, "live.offline-no-notifications")
     if scenario.firmware.is_uefi:
@@ -113,6 +115,10 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
         from .coexistence import coexistence_check_ids
 
         checks.extend(coexistence_check_ids(scenario))
+    if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
+        from .windows_bootnext import windows_bootnext_post_install_check_ids
+
+        checks.extend(windows_bootnext_post_install_check_ids())
     return tuple(checks)
 
 

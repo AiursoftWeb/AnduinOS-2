@@ -532,6 +532,19 @@ def _preflight(architecture, selected, overrides, suites=()) -> None:
                 raise ConfigurationError(
                     f"Required executable is missing: {executable}"
                 )
+    if any(scenario.storage_mode.windows_bootnext for scenario in selected):
+        for executable, package in (
+            ("swtpm", "swtpm"),
+            ("clang", "clang"),
+            ("lld-link", "lld"),
+            ("openssl", "openssl"),
+            ("sbsign", "sbsigntool"),
+            ("virt-fw-vars", "python3-virt-firmware"),
+        ):
+            if shutil.which(executable) is None:
+                raise ConfigurationError(
+                    f"Required executable is missing: {executable} (install {package})"
+                )
     binary, acceleration = resolve_qemu(architecture)
     print(f"QEMU: {binary} ({acceleration})")
     seen = set()

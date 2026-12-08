@@ -42,10 +42,10 @@ class MatrixTests(unittest.TestCase):
         self.assertIn('"installer-confirm-installation",', installer)
         self.assertNotIn('click("confirm", timeout=180)', installer)
 
-    def test_matrix_has_the_intended_eighteen_unique_scenarios(self):
+    def test_matrix_has_the_intended_nineteen_unique_scenarios(self):
         matrix = TestMatrix.load(ROOT / "cases/install.json")
-        self.assertEqual(18, len(matrix.scenarios))
-        self.assertEqual(18, len({item.id for item in matrix.scenarios}))
+        self.assertEqual(19, len(matrix.scenarios))
+        self.assertEqual(19, len({item.id for item in matrix.scenarios}))
         self.assertEqual(
             {
                 "bios-offline-btrfs",
@@ -55,6 +55,7 @@ class MatrixTests(unittest.TestCase):
                 "uefi-nosb-coexistence-shared-esp-rejected",
                 "uefi-nosb-coexistence-separate-esp",
                 "uefi-nosb-coexistence-ext4-shrink",
+                "uefi-sb-windows-bootnext",
                 "bios-online-btrfs",
                 "bios-online-ext4",
                 "uefi-nosb-offline-btrfs",
@@ -69,19 +70,19 @@ class MatrixTests(unittest.TestCase):
             },
             {item.id for item in matrix.scenarios},
         )
-        self.assertEqual(18, len(matrix.select(Architecture.AMD64)))
-        self.assertEqual(15, len(matrix.select(Architecture.ARM64)))
+        self.assertEqual(19, len(matrix.select(Architecture.AMD64)))
+        self.assertEqual(16, len(matrix.select(Architecture.ARM64)))
 
         scenarios = matrix.scenarios
         self.assertEqual(3, sum(item.firmware is Firmware.BIOS for item in scenarios))
         self.assertEqual(
-            3,
+            4,
             sum(item.firmware is Firmware.UEFI_SECURE_BOOT for item in scenarios),
         )
-        self.assertEqual(5, sum(item.filesystem is Filesystem.EXT4 for item in scenarios))
+        self.assertEqual(6, sum(item.filesystem is Filesystem.EXT4 for item in scenarios))
         self.assertEqual(1, sum(item.ssh is SshPolicy.ENABLED for item in scenarios))
         self.assertEqual(1, sum(item.ssh is SshPolicy.TOGGLE for item in scenarios))
-        self.assertEqual(10, sum(item.network is Network.OFFLINE for item in scenarios))
+        self.assertEqual(11, sum(item.network is Network.OFFLINE for item in scenarios))
         self.assertEqual(1, sum(item.network is Network.WIFI for item in scenarios))
         self.assertEqual(4, sum(item.rime for item in scenarios))
         self.assertEqual(1, sum(item.passwordless_sudo for item in scenarios))

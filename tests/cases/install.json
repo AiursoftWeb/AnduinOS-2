@@ -215,6 +215,27 @@
       "boot_entry_loss": true
     },
     {
+      "id": "uefi-sb-windows-bootnext",
+      "architectures": [
+        "amd64",
+        "arm64"
+      ],
+      "firmware": "uefi-sb",
+      "network": "offline",
+      "filesystem": "ext4",
+      "live_mode": "temporary",
+      "storage_mode": "windows-bootnext",
+      "disk_gib": 64,
+      "rime": false,
+      "online_features": false,
+      "ssh": "disabled",
+      "passwordless_sudo": false,
+      "automatic_login": false,
+      "desktop_contracts": false,
+      "snapshots_manager": false,
+      "mok_enrollment": true
+    },
+    {
       "id": "uefi-sb-online-btrfs",
       "architectures": [
         "amd64",

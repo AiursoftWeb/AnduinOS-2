@@ -450,6 +450,12 @@ two installations must not exceed the existing single-install 12 GiB RAM-disk
 limit. Allow at least 122 GiB free there (112 GiB disk plus the default 10 GiB
 reserve); qcow2 only allocates written data and is removed after each case.
 
+## Windows BitLocker BootNext + TPM 2.0 coexistence
+
+The `uefi-sb-windows-bootnext` scenario runs on AMD64 and ARM64 as part of default `make test` (or targeted via `make test TEST_ARGS="--case uefi-sb-windows-bootnext --no-tui"`), with a real QEMU `swtpm` TPM 2.0 emulator and Secure Boot enabled. On the test host it additionally requires `swtpm`, `clang`, `lld`, `sbsign`, and `python3-virt-firmware` (`virt-fw-vars`).
+
+Without shipping Windows, it compiles and signs a tiny freestanding UEFI oracle (`tests/fixtures/windows_tpm_oracle.c`) placed at `/EFI/Microsoft/Boot/bootmgfw.efi` on a pre-existing GPT ESP, enrolls its disposable test signing certificate into the VM's firmware `db` store, and captures the baseline SHA-256 PCR 4 and PCR 7 digests on a direct firmware boot (simulating Windows BitLocker sealing). It then installs AnduinOS alongside the existing ESP through the real GUI and MokManager flow, verifies the installed MOK-signed `bootnext{x64,aa64}.efi` binary and `/etc/grub.d/42_anduinos_windows` / `grub.cfg` contract, selects the generated `Windows Boot Manager` GRUB entry via `grub-editenv next_entry`, and asserts that `bootnext*.efi` performs a genuine UEFI `BootNext` + cold reset (no chainload fallback) so the oracle's post-handoff Secure Boot state, PCR 4, and PCR 7 match the direct-boot baseline bit-for-bit, followed by a clean automatic return to AnduinOS.
+
 ## Results
 
 Each run writes `summary.json`, `junit.xml`, screenshots, logs and per-check diagnostics
