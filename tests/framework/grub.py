@@ -6,6 +6,7 @@ import shlex
 import tempfile
 import time
 from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 
 from .errors import ProtocolError
@@ -20,6 +21,7 @@ from .visual import (
     grub_frame_difference,
     grub_frame_size,
     grub_menu_layout,
+    grub_unlock_prompt_visible,
     hyperfluent_grub_visible,
 )
 
@@ -219,6 +221,109 @@ def _boot_iso_from_grub_prompt(
     finally:
         command_line.close()
         keyboard.close()
+
+
+def unlock_encrypted_grub_root(
+    qmp: QmpClient,
+    console: SerialConsole,
+    passphrase: str,
+    *,
+    prompt_timeout: float,
+    unlock_timeout: float,
+    artifacts: Path,
+    screenshot_callback: Callable[[str], object] | None = None,
+    max_attempts: int = 2,
+) -> None:
+    """Observe the graphical GRUB LUKS2 prompt and submit the disk passphrase."""
+
+    if not passphrase:
+        raise ProtocolError("Encrypted target boot requires a non-empty disk passphrase")
+    started = time.monotonic()
+    prompt_detected_at: float | None = None
+    attempts_used = 0
+    with console.capture_output(), tempfile.TemporaryDirectory(
+        prefix="anduinos-grub-unlock-", dir=artifacts
+    ) as scratch:
+        scratch_dir = Path(scratch)
+        frame_index = 0
+
+        def next_frame() -> Path:
+            nonlocal frame_index
+            frame_index += 1
+            destination = scratch_dir / f"unlock-{frame_index:04d}.ppm"
+            qmp.screendump(destination)
+            return destination
+
+        prompt_deadline = time.monotonic() + prompt_timeout
+        stable_prompt_frames = 0
+        while time.monotonic() < prompt_deadline:
+            if console.has_kernel_console_marker:
+                raise ProtocolError(
+                    "Encrypted target emitted a kernel console marker before GRUB unlock"
+                )
+            frame = next_frame()
+            if grub_unlock_prompt_visible(frame):
+                stable_prompt_frames += 1
+                if stable_prompt_frames >= 2:
+                    prompt_detected_at = time.monotonic() - started
+                    break
+                time.sleep(0.5)
+            else:
+                stable_prompt_frames = 0
+                time.sleep(0.25)
+        if prompt_detected_at is None:
+            if screenshot_callback is not None:
+                screenshot_callback("grub-unlock-prompt-missing")
+            raise ProtocolError(
+                "Timed out waiting for the graphical GRUB LUKS2 unlock prompt"
+            )
+        if screenshot_callback is not None:
+            screenshot_callback("grub-unlock-prompt")
+
+        total_deadline = time.monotonic() + unlock_timeout
+        per_attempt_window = max(60.0, unlock_timeout / max(1, max_attempts))
+        for attempt in range(1, max_attempts + 1):
+            attempts_used = attempt
+            qmp.type_text(passphrase, interval=0.08)
+            qmp.send_key("ret", hold_ms=150)
+            attempt_deadline = min(total_deadline, time.monotonic() + per_attempt_window)
+            while time.monotonic() < attempt_deadline:
+                if console.has_kernel_console_marker:
+                    elapsed = round(time.monotonic() - started, 2)
+                    (artifacts / "grub-unlock.txt").write_text(
+                        f"prompt_detected_seconds={prompt_detected_at:.2f}\n"
+                        f"attempts={attempts_used}\n"
+                        f"kernel_console_reached=yes\n"
+                        f"elapsed_seconds={elapsed:.2f}\n",
+                        encoding="utf-8",
+                    )
+                    return
+                time.sleep(0.5)
+            if attempt < max_attempts:
+                if screenshot_callback is not None:
+                    screenshot_callback(f"grub-unlock-retry-{attempt}")
+                # Wait briefly for cryptomount's retry prompt if the first entry
+                # raced the graphical prompt initialization.
+                retry_wait = min(total_deadline, time.monotonic() + 15.0)
+                while time.monotonic() < retry_wait:
+                    if console.has_kernel_console_marker:
+                        elapsed = round(time.monotonic() - started, 2)
+                        (artifacts / "grub-unlock.txt").write_text(
+                            f"prompt_detected_seconds={prompt_detected_at:.2f}\n"
+                            f"attempts={attempts_used}\n"
+                            f"kernel_console_reached=yes\n"
+                            f"elapsed_seconds={elapsed:.2f}\n",
+                            encoding="utf-8",
+                        )
+                        return
+                    if grub_unlock_prompt_visible(next_frame()):
+                        break
+                    time.sleep(0.5)
+        if screenshot_callback is not None:
+            screenshot_callback("grub-unlock-timeout")
+        raise ProtocolError(
+            f"GRUB LUKS2 unlock did not reach Linux kernel console after {attempts_used} attempt(s)"
+        )
 
 
 def render_installed_grub_instrumentation(

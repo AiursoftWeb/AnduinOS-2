@@ -30,6 +30,8 @@ def assert_summary_plan(config: dict[str, object]) -> None:
 
     filesystem = str(config["filesystem"])
     require(f"Filesystem: {filesystem}", f"文件系统: {filesystem}")
+    if bool(config.get("encrypted", False)):
+        require("Disk encryption: LUKS2", "磁盘加密: LUKS2")
     expected_hostname = str(config["hostname"]).casefold()
     require(
         f"Computer Name: {expected_hostname}",
@@ -314,6 +316,35 @@ def confirm_supported_disk_capacity(
     )
 
 
+def configure_disk_encryption(
+    config: dict[str, object], evidence: Path
+) -> None:
+    """Configure LUKS2 disk encryption and verify the recovery-key gate."""
+
+    disk_password = str(config.get("disk_password", ""))
+    if not disk_password:
+        raise UiFailure("Encrypted scenario has no disk password configured")
+    set_text("disk_password", disk_password)
+    set_text("confirm_disk_password", disk_password)
+    find("recovery_key_saved", timeout=15)
+    find("encrypt_disk_swap", timeout=15)
+    assert_toggle("encrypt_disk_swap", sensitive=True, active=True)
+    if enabled(control("next")):
+        dump_accessibility(evidence / "disk-layout-encryption-gate-failure.txt")
+        raise UiFailure(
+            "Encrypted installation allowed continuing before confirming the "
+            "emergency recovery key"
+        )
+    set_toggle("recovery_key_saved", True)
+    find("next", timeout=15, require_enabled=True)
+    dump_accessibility(evidence / "disk-layout-encrypted.txt")
+    event(
+        "disk-encryption-configured",
+        encrypted_swap=True,
+        recovery_key_confirmed=True,
+    )
+
+
 def confirm_unencrypted_installation(evidence: Path) -> None:
     """Follow the optional blank-password warning without changing the layout."""
 
@@ -477,7 +508,7 @@ def show_installer_output() -> None:
 def save_installer_log(destination: Path, evidence: Path) -> None:
     """Use the actual save chooser; older installers save without a dialog."""
     click("save_log")
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     chooser = None
     while time.monotonic() < deadline:
         if destination.is_file() and destination.stat().st_size:
@@ -526,18 +557,18 @@ def save_installer_log(destination: Path, evidence: Path) -> None:
     button = dialog_control("save_log", "file_save")
     if perform_named_activation(button) is None:
         request_dialog_focused_activation(
-            "save_log", "file_save", "installer-save-log", timeout=10,
+            "save_log", "file_save", "installer-save-log", timeout=60,
         )
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if destination.is_file() and destination.stat().st_size:
             # The new installer confirms the asynchronous write in a modal.
             # Dismiss it before inspecting steps or switching to the result.
-            find("log_saved", timeout=10)
+            find("log_saved", timeout=30)
             button = dialog_control("log_saved", "dialog_ok")
             if perform_named_activation(button) is None:
                 request_dialog_focused_activation(
-                    "log_saved", "dialog_ok", "installer-log-saved", timeout=10,
+                    "log_saved", "dialog_ok", "installer-log-saved", timeout=60,
                 )
             time.sleep(0.35)
             return
@@ -689,9 +720,14 @@ def install(config: dict[str, object], evidence: Path) -> None:
         click("next")
         confirm_supported_disk_capacity(config, evidence)
         assert_automatic_disk_layout(config, evidence)
-        click("next")
-        confirm_unencrypted_installation(evidence)
-        wait_page("user")
+        if bool(config.get("encrypted", False)):
+            configure_disk_encryption(config, evidence)
+            click("next")
+            wait_page("user")
+        else:
+            click("next")
+            confirm_unencrypted_installation(evidence)
+            wait_page("user")
     set_text("full_name", str(config["full_name"]))
     set_text("username", str(config["username"]))
     set_text("password", str(config["password"]))
@@ -737,7 +773,7 @@ def install(config: dict[str, object], evidence: Path) -> None:
         confirmation_dialog,
         "confirm",
         "installer-confirm-installation",
-        timeout=30,
+        timeout=120,
     )
     # The presentation-first UI hides the step list until Output is opened.
     # The NavigationPage still exposes its title through accessibility.

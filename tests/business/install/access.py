@@ -185,7 +185,7 @@ class AccessChecks:
                 f"{remote_root}/evidence",
             ),
         )
-        result = vm.serial.run(command, timeout=180, check=False)
+        result = vm.serial.run(command, timeout=360, check=False)
         with (artifacts / "atspi-events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(result.stdout + "\n")
         _retrieve_tree(

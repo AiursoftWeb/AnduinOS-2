@@ -11,6 +11,7 @@
     "full_name": "AnduinOS Acceptance Test",
     "hostname": "TT-VIEW-71",
     "password": "AnduinOS-Test-123!",
+    "disk_password": "AnduinOS-Disk-123!",
     "mok_password": "123456",
     "live_grub_entry": "Simplified Chinese (China Mainland)",
     "live_locale": "zh_CN.UTF-8",
@@ -394,6 +395,26 @@
       "desktop_contracts": false,
       "snapshots_manager": false,
       "mok_enrollment": false
+    },
+    {
+      "id": "uefi-nosb-offline-btrfs-encrypted",
+      "architectures": [
+        "amd64",
+        "arm64"
+      ],
+      "firmware": "uefi-nosb",
+      "network": "offline",
+      "filesystem": "btrfs",
+      "live_mode": "temporary",
+      "rime": false,
+      "online_features": false,
+      "ssh": "disabled",
+      "passwordless_sudo": false,
+      "automatic_login": false,
+      "desktop_contracts": false,
+      "snapshots_manager": true,
+      "mok_enrollment": false,
+      "encrypted": true
     }
   ]
 }

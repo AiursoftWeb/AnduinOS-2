@@ -21,6 +21,7 @@ from collections.abc import Callable
 
 from assertions.install import (
     RELEASE_CONTRACT_CHECKS,
+    assert_encrypted_storage_and_trim_contract,
     assert_factory_recovery_contract,
     assert_installed_environment,
     assert_installed_keyboard,
@@ -44,6 +45,7 @@ from framework.grub import (
     boot_iso_with_debug_shell,
     render_installed_grub_instrumentation,
     render_installed_grub_restoration,
+    unlock_encrypted_grub_root,
 )
 from framework.guest_driver import GuestUiDriver
 from framework.iso import IsoInspection

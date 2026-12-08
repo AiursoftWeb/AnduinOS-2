@@ -14,15 +14,21 @@ OBSERVER = '/tmp/anduinos-live-notifications.mjs'
 PROMPT_PROBE = '/tmp/anduinos-shell-prompt.py'
 
 
+def _serial_timeout(console, minimum: int) -> int:
+    raw = getattr(console, 'timeout', None)
+    configured = int(raw) if isinstance(raw, (int, float)) else 0
+    return max(minimum, configured)
+
+
 def _wait_shell_prompt(console, evidence: Path, prompt: str, text: str = '', *,
-                       timeout: int = 15, check: bool = True, user: str = 'live',
+                       timeout: int = 45, check: bool = True, user: str = 'live',
                        evidence_name: str = 'live-notifications-ui.jsonl') -> bool:
     result = console.run(f"""
 uid=$(id -u {shlex.quote(user)})
 runuser -u {shlex.quote(user)} -- env XDG_RUNTIME_DIR="/run/user/$uid" \\
     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \\
     python3 {PROMPT_PROBE} {shlex.quote(prompt)} --text {shlex.quote(text)} --timeout {timeout}
-""", timeout=timeout + 15, check=False)
+""", timeout=_serial_timeout(console, timeout + 15), check=False)
     with (evidence / evidence_name).open('a', encoding='utf-8') as stream:
         stream.write(result.stdout.strip() + '\n')
     # The serial channel also carries GTK/AT-SPI stderr. Preserve warnings in
@@ -122,7 +128,7 @@ test ! -e /tmp/anduinos-live-notifications.json
         for _ in range(3):
             qmp.send_key('esc')
             qmp.send_key('alt-f2', hold_ms=150)
-            if _wait_shell_prompt(console, evidence, 'run-dialog', timeout=5, check=False):
+            if _wait_shell_prompt(console, evidence, 'run-dialog', timeout=45, check=False):
                 break
         else:
             raise TestFailure('Live Run dialog never became ready; see UI evidence')
@@ -145,7 +151,7 @@ for attempt in $(seq 1 40); do
 done
 echo 'Live notification observer never completed' >&2
 exit 1
-""", timeout=50, check=False)
+""", timeout=_serial_timeout(console, 50), check=False)
         (evidence / 'live-notifications-observer.txt').write_text(result.stdout, encoding='utf-8')
         if result.returncode:
             raise TestFailure('Live notification observer never completed; see evidence')

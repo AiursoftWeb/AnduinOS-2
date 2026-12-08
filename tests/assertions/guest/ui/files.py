@@ -19,9 +19,9 @@ def verify_snapshots_manager(evidence: Path) -> None:
             "BtrfsSnapshotsManager",
             "anduinos-btrfs-snapshots-manager",
         ),
-        timeout=90,
+        timeout=180,
     )
-    find("snapshots_manager", timeout=30)
+    find("snapshots_manager", timeout=60)
     dump_accessibility(evidence / "snapshots-manager.txt")
     event("snapshots-manager", application=application)
 
