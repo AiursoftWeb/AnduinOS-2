@@ -80,7 +80,9 @@ def validate_quiet_start(report: object) -> None:
             unexpected, ensure_ascii=False))
 
 
-def assert_live_notifications_quiet(console, qmp, evidence: Path) -> None:
+def assert_live_notifications_quiet(
+    console, qmp, evidence: Path, *, dialog_attempts: int = 3
+) -> None:
     """Inventory existing startup notifications, then observe additions for 10s.
 
     Looking Glass loads a diagnostic module in the actual user Shell without
@@ -125,7 +127,9 @@ test ! -e /tmp/anduinos-live-notifications.json
         # A running Shell process does not prove its shortcut handler is ready.
         # Retry opening the empty dialog, never blindly submit a JS expression
         # to whatever happens to own keyboard focus during Live startup.
-        for _ in range(3):
+        if dialog_attempts < 1:
+            raise ValueError('dialog_attempts must be positive')
+        for _ in range(dialog_attempts):
             qmp.send_key('esc')
             qmp.send_key('alt-f2', hold_ms=150)
             if _wait_shell_prompt(console, evidence, 'run-dialog', timeout=45, check=False):

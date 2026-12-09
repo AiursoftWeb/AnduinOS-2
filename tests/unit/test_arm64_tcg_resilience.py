@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 import signal
 import tempfile
@@ -430,3 +431,95 @@ class Arm64TcgResilienceTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RuntimeError, "ext4 root option was not exposed"):
             ns["select_ext4_root"]()
+
+    def test_live_notifications_accepts_extended_dialog_attempts_for_non_kvm(self):
+        from assertions.notifications import assert_live_notifications_quiet
+
+        quiet = json.dumps(
+            {
+                "complete": True,
+                "seconds": 10.1,
+                "notifications": [],
+                "error": None,
+                "software_update_check_notice": {"title": "t", "body": "b"},
+            }
+        )
+        console = Mock()
+        console.run.side_effect = [
+            CommandResult("shell-pid=42\n", 0),
+            *[CommandResult('{"ready":false}', 1)] * 4,
+            CommandResult(json.dumps({"ready": True, "expected_prompt": "run-dialog", "expected_text": ""}), 0),
+            CommandResult(json.dumps({"ready": True, "expected_prompt": "run-dialog", "expected_text": "lg"}), 0),
+            CommandResult(json.dumps({"ready": True, "expected_prompt": "looking-glass", "expected_text": ""}), 0),
+            CommandResult(
+                json.dumps(
+                    {
+                        "ready": True,
+                        "expected_prompt": "looking-glass",
+                        "expected_text": 'import("file:///tmp/anduinos-live-notifications.mjs")',
+                    }
+                ),
+                0,
+            ),
+            CommandResult(quiet, 0),
+            CommandResult("42", 0),
+            CommandResult("", 0),
+        ]
+        qmp = Mock()
+        with tempfile.TemporaryDirectory() as directory:
+            assert_live_notifications_quiet(
+                console, qmp, Path(directory), dialog_attempts=8
+            )
+        self.assertEqual(5, sum(call.args[0] == "alt-f2" for call in qmp.send_key.call_args_list))
+
+    def test_run_live_phase_passes_extended_dialog_attempts_for_tcg(self):
+        from framework.model import Architecture, LiveMode, Network
+
+        for acceleration, expected_attempts in (("tcg", 8), ("kvm", 3)):
+            with self.subTest(acceleration=acceleration):
+                runner = InstallationPhases()
+                runner.defaults = SimpleNamespace()
+                runner.inspection = SimpleNamespace(version="2.0.7", codename="resolute")
+                runner.options = SimpleNamespace(boot_timeout_seconds=120)
+                runner.status = Mock()
+                runner._check = lambda *_a, **_kw: __import__("contextlib").nullcontext()
+                runner._assert_grub_regional_contract = Mock(return_value="entry")
+                runner._boot_live_session = Mock()
+                runner._create_persistent_live_sentinel = Mock()
+                runner._assert_temporary_live_overlay = Mock()
+                runner._run_installer_driver = Mock(return_value=None)
+                runner._show_target_grub_once = Mock(return_value="boot-files")
+                runner._assert_live_cleanup = Mock()
+                vm = SimpleNamespace(
+                    config=SimpleNamespace(acceleration=acceleration, firmware=SimpleNamespace(is_uefi=False)),
+                    serial=Mock(),
+                    qmp=Mock(),
+                    screenshot=Mock(),
+                    wait=Mock(),
+                    stop=Mock(),
+                )
+                scenario = SimpleNamespace(
+                    id="s1",
+                    live_mode=LiveMode.TEMPORARY,
+                    network=Network.OFFLINE,
+                    storage_mode=SimpleNamespace(coexistence=False),
+                    firmware=SimpleNamespace(is_uefi=False),
+                    boot_entry_loss=False,
+                    mok_enrollment=False,
+                    locale="zh_CN.UTF-8",
+                    timezone="UTC",
+                    keyboard="us",
+                )
+                with tempfile.TemporaryDirectory() as directory:
+                    with (
+                        patch("business.install.phases.scenario_live_region", return_value=SimpleNamespace(locale="zh_CN.UTF-8", timezone="UTC", keyboard="us")),
+                        patch("business.install.phases.assert_live_identity"),
+                        patch("business.install.phases.assert_live_notifications_quiet") as notif_mock,
+                        patch("business.install.phases.assert_live_environment"),
+                        patch("business.install.phases.assert_system_release"),
+                        patch("business.install.phases.assert_no_image_junk"),
+                        patch("business.install.phases.assert_live_region"),
+                    ):
+                        runner._run_live_phase(vm, scenario, Path(directory))
+                notif_mock.assert_called_once()
+                self.assertEqual(expected_attempts, notif_mock.call_args.kwargs["dialog_attempts"])
