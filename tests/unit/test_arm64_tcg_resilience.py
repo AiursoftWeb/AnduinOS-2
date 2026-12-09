@@ -523,3 +523,29 @@ class Arm64TcgResilienceTests(unittest.TestCase):
                         runner._run_live_phase(vm, scenario, Path(directory))
                 notif_mock.assert_called_once()
                 self.assertEqual(expected_attempts, notif_mock.call_args.kwargs["dialog_attempts"])
+
+    def test_assert_live_environment_scales_timeout_above_default_120s(self):
+        from assertions.install import assert_live_environment
+        from framework.model import TestMatrix
+
+        console = Mock()
+        console.timeout = 120
+        console.run.return_value = CommandResult("", 0)
+        scenario = TestMatrix.load(ROOT / "cases/install.json").scenarios[0]
+        with tempfile.TemporaryDirectory() as directory:
+            assert_live_environment(
+                console,
+                scenario,
+                Path(directory),
+                "zh_CN.UTF-8",
+                "Asia/Shanghai",
+                "us",
+                session_timeout_seconds=600,
+                check_region=False,
+            )
+        live_env_call = next(
+            call
+            for call in console.run.call_args_list
+            if "initrd_listing=$(lsinitrd /cdrom/LiveOS/initrd)" in call.args[0]
+        )
+        self.assertGreaterEqual(live_env_call.kwargs["timeout"], 600)

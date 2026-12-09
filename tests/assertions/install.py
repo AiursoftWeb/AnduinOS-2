@@ -353,7 +353,12 @@ test -z "$(find /etc/ssh -maxdepth 1 \
     \( -name 'ssh_host_*_key' -o -name 'ssh_host_*_key.pub' \) -print -quit)"
 printf 'dracut-live-contract=ok\n'
 """
-    _record(console, script, evidence / "live-environment.txt")
+    _record(
+        console,
+        script,
+        evidence / "live-environment.txt",
+        timeout=_command_timeout(console, max(300, session_timeout_seconds)),
+    )
     if scenario.firmware is Firmware.BIOS:
         _record(
             console,
@@ -989,7 +994,12 @@ def assert_factory_recovery_contract(
     evidence: Path,
 ) -> None:
     script = _snapshots_manager_contract_script(scenario.snapshots_manager)
-    _record(console, script, evidence / "installed-snapshots-manager.txt")
+    _record(
+        console,
+        script,
+        evidence / "installed-snapshots-manager.txt",
+        timeout=_command_timeout(console, 240),
+    )
     supported = scenario.pro_entitlement
     _record(console, _recovery_volume_contract_script(supported, encrypted=scenario.encrypted), evidence / "installed-recovery-volume.txt")
     if not scenario.pro_entitlement:
@@ -1823,6 +1833,16 @@ sshd -T | grep -iqx 'permitrootlogin no'
         + "sshd -T | grep -iE '^(passwordauthentication|permitrootlogin) '",
         evidence / "installed-ssh.txt",
     )
+
+
+def _command_timeout(console: SerialConsole, minimum: int) -> int:
+    raw = getattr(console, "timeout", None)
+    configured = (
+        int(raw)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool)
+        else 0
+    )
+    return max(minimum, configured)
 
 
 def _record(
