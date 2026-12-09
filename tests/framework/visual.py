@@ -111,6 +111,65 @@ def grub_menu_layout(frame: Path) -> GrubMenuLayout | None:
     )
 
 
+def grub_unlock_prompt_visible(frame: Path) -> bool:
+    """Require the graphical LUKS unlock terminal box with its cryptomount prompt."""
+
+    width, height, rgb = _read_ppm_rgb(frame)
+    if width < 640 or height < 400:
+        return False
+    if _is_hyperfluent_frame(width, height, rgb):
+        return False
+    for x_percent, y_percent in ((2, 10), (98, 10), (2, 90), (98, 90)):
+        offset = ((height * y_percent // 100) * width + width * x_percent // 100) * 3
+        red, green, blue = rgb[offset : offset + 3]
+        if not (red <= 45 and green <= 65 and blue <= 90 and blue >= red + 6):
+            return False
+
+    border_left = width * 15 // 100
+    border_right = width * 85 // 100
+    border_min_pixels = (border_right - border_left) * 7 // 10
+    top_border_y: int | None = None
+    for y in range(height * 25 // 100, height * 36 // 100):
+        accent = 0
+        for x in range(border_left, border_right):
+            offset = (y * width + x) * 3
+            red, green, blue = rgb[offset : offset + 3]
+            if blue >= 165 and green >= 85 and red <= 95 and blue >= red + 100:
+                accent += 1
+        if accent >= border_min_pixels:
+            top_border_y = y
+            break
+    if top_border_y is None:
+        return False
+
+    text_left = width * 8 // 100
+    text_right = width * 70 // 100
+    min_bright = max(4, width // 300)
+    active_rows: list[int] = []
+    for y in range(top_border_y + 4, min(height - 8, top_border_y + 240)):
+        bright = 0
+        for x in range(text_left, text_right):
+            offset = (y * width + x) * 3
+            if min(rgb[offset : offset + 3]) >= 145:
+                bright += 1
+        if bright >= min_bright:
+            active_rows.append(y)
+    # The unlock banner prints a 3-line instruction block (whose glyph rows sit
+    # 1-2px apart in anduinos-unicode-16.pf2), followed by a blank line (~17px)
+    # and cryptomount's "Enter passphrase..." prompt below it.
+    blocks = [
+        band
+        for band in _integer_bands(active_rows, maximum_gap=6)
+        if band[1] - band[0] + 1 >= 6
+    ]
+    if len(blocks) < 2 or len(active_rows) < 34:
+        return False
+    return any(
+        next_band[0] - prev_band[1] - 1 >= 14
+        for prev_band, next_band in zip(blocks, blocks[1:])
+    )
+
+
 def hyperfluent_grub_visible(frame: Path) -> bool:
     """Require the actual branded artwork, not GRUB's functional text fallback."""
 

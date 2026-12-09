@@ -90,6 +90,11 @@ ALIASES = {
     "disk_encryption": ("Disk encryption", "磁盘加密"),
     "disk_password": ("Disk password (optional)", "磁盘密码（可选）"),
     "confirm_disk_password": ("Confirm disk password", "确认磁盘密码"),
+    "recovery_key_saved": (
+        "I saved the emergency recovery key outside this computer.",
+        "我已将紧急恢复密钥保存在这台电脑以外的地方。",
+    ),
+    "encrypt_disk_swap": ("Encrypt disk swap", "加密磁盘交换空间"),
     "recovery_environment": (
         "Create emergency recovery environment (RE)",
         "创建紧急恢复环境 (RE)",
@@ -1057,7 +1062,7 @@ def perform_named_activation(node) -> str | None:
     return None
 
 
-def request_focused_activation(key: str, request: str, timeout: float = 30) -> None:
+def request_focused_activation(key: str, request: str, timeout: float = 120) -> None:
     """Activate a GTK4 button through its verified keyboard focus.
 
     GNOME Control Center's Wayland accessibility bridge exposes some button
@@ -1142,7 +1147,7 @@ def request_dialog_focused_activation(
     dialog_key: str,
     key: str,
     request: str,
-    timeout: float = 30,
+    timeout: float = 120,
 ) -> None:
     """Keyboard-activate a button proven to belong to the named modal dialog."""
 

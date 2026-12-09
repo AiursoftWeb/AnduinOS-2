@@ -210,7 +210,7 @@ class QemuVm:
             "-device",
             "virtio-scsi-pci,id=scsi0",
             "-drive",
-            f"file={cfg.disk},if=none,id=target,format=qcow2,cache=writeback",
+            f"file={cfg.disk},if=none,id=target,format=qcow2,cache=writeback,discard=unmap",
             "-device",
             "virtio-blk-pci,drive=target,serial=ANDUINOS-TEST-TARGET,bootindex=2",
             "-netdev",

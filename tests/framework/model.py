@@ -85,6 +85,7 @@ class MatrixDefaults:
     full_name: str
     hostname: str
     password: str
+    disk_password: str
     mok_password: str
     live_grub_entry: str
     live_locale: str
@@ -121,6 +122,7 @@ class Scenario:
     disk_gib: int | None = None
     boot_entry_loss: bool = False
     pro_entitlement: bool = True
+    encrypted: bool = False
 
     def supports(self, architecture: Architecture) -> bool:
         return architecture in self.architectures
@@ -201,6 +203,7 @@ def _load_defaults(value: object) -> MatrixDefaults:
         "full_name",
         "hostname",
         "password",
+        "disk_password",
         "mok_password",
         "live_grub_entry",
         "live_locale",
@@ -245,14 +248,18 @@ def _load_scenario(value: object) -> Scenario:
         "snapshots_manager",
         "mok_enrollment",
     }
-    optional = {"live_region", "storage_mode", "disk_gib", "boot_entry_loss", "pro_entitlement"}
+    optional = {"live_region", "storage_mode", "disk_gib", "boot_entry_loss", "pro_entitlement", "encrypted"}
     if not required <= set(value) or not set(value) <= required | optional:
         raise ConfigurationError("A test case has an invalid shape")
     identifier = value["id"]
     if not isinstance(identifier, str) or not identifier:
         raise ConfigurationError("Test case ID must be a non-empty string")
-    if type(value.get("pro_entitlement", True)) is not bool:
+    pro_entitlement = value.get("pro_entitlement", True)
+    if type(pro_entitlement) is not bool:
         raise ConfigurationError(f"{identifier}: pro_entitlement must be boolean")
+    encrypted = value.get("encrypted", False)
+    if type(encrypted) is not bool:
+        raise ConfigurationError(f"{identifier}: encrypted must be boolean")
     raw_architectures = value["architectures"]
     if not isinstance(raw_architectures, list) or not raw_architectures:
         raise ConfigurationError(f"{identifier}: architectures must be a list")
@@ -333,6 +340,14 @@ def _load_scenario(value: object) -> Scenario:
             f"{identifier}: windows-bootnext requires uefi-sb, offline, "
             "temporary Live, ext4, 64 GiB, and normal desktop login"
         )
+    if encrypted and (
+        not firmware.is_uefi
+        or not pro_entitlement
+        or storage_mode is not StorageMode.AUTOMATIC
+    ):
+        raise ConfigurationError(
+            f"{identifier}: encrypted installation requires an automatic Pro UEFI install"
+        )
     boot_entry_loss = value.get("boot_entry_loss", False)
     if type(boot_entry_loss) is not bool or (boot_entry_loss and (
         not firmware.is_uefi or storage_mode is not StorageMode.AUTOMATIC
@@ -362,7 +377,8 @@ def _load_scenario(value: object) -> Scenario:
         storage_mode=storage_mode,
         disk_gib=disk_gib,
         boot_entry_loss=boot_entry_loss,
-        pro_entitlement=value.get("pro_entitlement", True),
+        pro_entitlement=pro_entitlement,
+        encrypted=encrypted,
     )
 
 

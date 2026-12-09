@@ -75,6 +75,7 @@ class SerialConsole:
         self._buffer = bytearray()
         self._fatal_tail = b""
         self._kernel_console_ready = False
+        self._kernel_console_seen = False
         self._debug_shell_ready = False
         self._log = None
 
@@ -203,6 +204,12 @@ class SerialConsole:
                 "Timed out waiting for Linux/systemd to take ownership of the "
                 f"serial console; no command was sent to firmware or GRUB.\n{error}"
             ) from error
+
+    @property
+    def has_kernel_console_marker(self) -> bool:
+        """Report passively whether Linux/systemd markers have been received."""
+
+        return self._kernel_console_ready or self._kernel_console_seen
 
     def wait_for_kernel_console(self, timeout: float) -> None:
         """Expose the passive firmware/GRUB-to-Linux hand-off boundary."""
@@ -660,6 +667,10 @@ class SerialConsole:
             self._log.write(chunk)
         self._buffer.extend(chunk)
         sample = self._fatal_tail + chunk
+        if not self._kernel_console_seen and any(
+            item in sample for item in _KERNEL_CONSOLE_MARKERS
+        ):
+            self._kernel_console_seen = True
         marker = _fatal_kernel_marker(sample)
         self._fatal_tail = sample[-256:]
         if marker is not None:

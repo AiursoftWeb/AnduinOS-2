@@ -9,17 +9,28 @@ import time
 from pathlib import Path
 
 
-def walk(node, maximum=5000):
+def walk(node, maximum=5000, *, deadline=None, clock=time.monotonic):
     stack = [node]
     for _ in range(maximum):
-        if not stack:
+        if not stack or (deadline is not None and clock() >= deadline):
             return
         current = stack.pop()
         yield current
-        stack.extend(reversed([
-            child for index in range(min(maximum, max(0, current.get_child_count())))
-            if (child := current.get_child_at_index(index)) is not None
-        ]))
+        try:
+            count = min(maximum, max(0, current.get_child_count()))
+        except Exception:
+            continue
+        children = []
+        for index in range(count):
+            if deadline is not None and clock() >= deadline:
+                return
+            try:
+                child = current.get_child_at_index(index)
+            except Exception:
+                continue
+            if child is not None:
+                children.append(child)
+        stack.extend(reversed(children))
 
 
 def shell_language(shell):
@@ -33,13 +44,16 @@ def shell_language(shell):
     return ['C']
 
 
-def prompt_snapshot(shell, atspi):
+def prompt_snapshot(shell, atspi, *, deadline=None, clock=time.monotonic):
     def showing(node):
-        states = node.get_state_set()
-        return states.contains(atspi.StateType.SHOWING) and not states.contains(
-            atspi.StateType.DEFUNCT)
+        try:
+            states = node.get_state_set()
+            return states.contains(atspi.StateType.SHOWING) and not states.contains(
+                atspi.StateType.DEFUNCT)
+        except Exception:
+            return False
 
-    nodes = [node for node in walk(shell) if showing(node)]
+    nodes = [node for node in walk(shell, deadline=deadline, clock=clock) if showing(node)]
     run_title = gettext.translation('gnome-shell', languages=shell_language(shell),
                                     fallback=True).gettext('Run a Command')
     names = {node.get_name() for node in nodes}
@@ -106,13 +120,20 @@ def main():
     import gi
     gi.require_version('Atspi', '2.0')
     from gi.repository import Atspi
-    Atspi.set_timeout(1000, 1000)
+    Atspi.set_timeout(3000, 3000)
+    overall_deadline = time.monotonic() + args.timeout
 
     def snapshot():
         try:
             for app in Atspi.get_desktop(0):
-                if app.get_name() == 'gnome-shell':
-                    return prompt_snapshot(app, Atspi)
+                if time.monotonic() >= overall_deadline:
+                    return dict(entries=[], error='AT-SPI scan deadline exceeded')
+                try:
+                    name = app.get_name()
+                except Exception:
+                    continue
+                if name == 'gnome-shell':
+                    return prompt_snapshot(app, Atspi, deadline=overall_deadline)
             return dict(entries=[], error='GNOME Shell accessibility not ready')
         except Exception as error:
             return dict(entries=[], error=str(error))

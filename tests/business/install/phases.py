@@ -319,6 +319,8 @@ printf 'mode=persistent-second-boot\nsentinel=survived\ndevice=%s\nupperdir=%s\n
             # path until the activation UI is available.
             "bypass_payment": scenario.pro_entitlement,
         }
+        if scenario.encrypted:
+            config["disk_password"] = self.defaults.disk_password
         if wifi_lab is not None:
             config["wifi_ssid"] = wifi_lab.ssid
             config["wifi_password_length"] = len(wifi_lab.password)
@@ -423,6 +425,17 @@ fi
             vm.start(attach_iso=False)
             assert vm.qmp is not None and vm.serial is not None
             vm.serial.timeout = self.options.command_timeout_seconds
+            if scenario.encrypted:
+                self.status(scenario.id, "Unlocking LUKS2 encrypted root in GRUB")
+                unlock_encrypted_grub_root(
+                    vm.qmp,
+                    vm.serial,
+                    self.defaults.disk_password,
+                    prompt_timeout=min(180.0, float(self.options.boot_timeout_seconds)),
+                    unlock_timeout=max(180.0, float(self.options.boot_timeout_seconds)),
+                    artifacts=artifacts,
+                    screenshot_callback=vm.screenshot,
+                )
             vm.serial.wait_for_shell(self.options.boot_timeout_seconds)
             restoration = vm.serial.run(
                 render_installed_grub_restoration(),
@@ -474,6 +487,17 @@ fi
                 "Verifying installed factory recovery baselines",
             )
             assert_factory_recovery_contract(vm.serial, scenario, artifacts)
+        if scenario.encrypted:
+            with self._check(scenario, "storage.encrypted-trim"):
+                self.status(
+                    scenario.id,
+                    "Verifying LUKS2 encrypted storage, TRIM passthrough, and swap",
+                )
+                assert_encrypted_storage_and_trim_contract(
+                    vm.serial,
+                    scenario,
+                    artifacts,
+                )
         if scenario.network is Network.ONLINE:
             with self._check(scenario, "apt.test-mirror"):
                 self._prepare_installed_test_mirror(vm, scenario, artifacts)

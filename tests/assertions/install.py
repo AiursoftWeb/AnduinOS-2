@@ -988,7 +988,7 @@ def assert_factory_recovery_contract(
     script = _snapshots_manager_contract_script(scenario.snapshots_manager)
     _record(console, script, evidence / "installed-snapshots-manager.txt")
     supported = scenario.pro_entitlement
-    _record(console, _recovery_volume_contract_script(supported), evidence / "installed-recovery-volume.txt")
+    _record(console, _recovery_volume_contract_script(supported, encrypted=scenario.encrypted), evidence / "installed-recovery-volume.txt")
     if not scenario.pro_entitlement:
         _record(console, "set -e; ! blkid -t LABEL=AOS_RECOVERY -o device | grep -q .\n",
                 evidence / "installed-no-recovery-partition.txt")
@@ -998,7 +998,7 @@ def assert_factory_recovery_contract(
                 evidence / "installed-unencrypted-root.txt")
 
 
-def _recovery_volume_contract_script(supported: bool) -> str:
+def _recovery_volume_contract_script(supported: bool, *, encrypted: bool = False) -> str:
     if not supported:
         return r"""
 set -euo pipefail
@@ -1045,11 +1045,210 @@ with tempfile.TemporaryDirectory(prefix='acceptance-recovery-') as directory:
                     assert hashlib.file_digest(stream, 'sha256').hexdigest() == expected, path
     finally:
         subprocess.run(['umount', directory], check=True)
+encrypted = __ENCRYPTED__
+if encrypted:
+    root_source = output('findmnt', '-n', '-o', 'SOURCE', '/').split('[')[0]
+    rows = [line.split() for line in output('lsblk', '--raw', '-s', '-n', '-p', '-o', 'NAME,TYPE', root_source).splitlines()]
+    assert [row[1] for row in rows] == ['crypt', 'part', 'disk'], rows
+    luks_uuid = output('cryptsetup', 'luksUUID', rows[1][0])
+    assert binding.get('luks_uuid') == luks_uuid, (binding, luks_uuid)
+    assert f'anduinos.recovery.luks={luks_uuid}' in grub, grub
+    assert 'newc:/anduinos-unlock.key:($system)$machine_key' in grub, grub
+    redeploy = subprocess.run(['/usr/libexec/anduinos-recovery-env', 'deploy', '--if-present'], capture_output=True, text=True, check=False)
+    assert redeploy.returncode == 0, (redeploy.returncode, redeploy.stdout, redeploy.stderr)
+    assert json.loads(Path('/var/lib/anduinos-recovery-env/volume.json').read_text()) == binding
+    with tempfile.TemporaryDirectory(prefix='acceptance-recovery-redeploy-') as directory:
+        subprocess.run(['mount', '-t', 'ext4', '-o', 'ro,noload,nodev,nosuid,noexec', device, directory], check=True)
+        try:
+            assert json.loads((Path(directory) / 'anduinos-recovery-env/owner.json').read_text()) == binding
+        finally:
+            subprocess.run(['umount', directory], check=True)
+    print('recovery-encrypted-binding=verified,redeploy-ok')
+else:
+    assert 'luks_uuid' not in binding, binding
 print(json.dumps(binding, sort_keys=True))
 print('recovery-volume=256MiB,unmounted,payload-verified,menu-present')
 RECOVERY
-"""
+""".replace("__ENCRYPTED__", repr(encrypted))
 
+
+
+def _encrypted_storage_and_trim_contract_script(filesystem: str) -> str:
+    """Return the installed LUKS2 encryption, TRIM passthrough, and swap contract."""
+
+    return r"""
+set -euo pipefail
+python3 - <<'ENCRYPTED'
+import os
+import re
+import subprocess
+from pathlib import Path
+from uuid import UUID
+
+def output(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+filesystem = __FILESYSTEM__
+root_source = output('findmnt', '-n', '-o', 'SOURCE', '/').split('[')[0]
+root_fs_uuid = str(UUID(output('findmnt', '-n', '-o', 'UUID', '/')))
+assert root_source == '/dev/mapper/anduinos-root', root_source
+
+rows = [
+    line.split()
+    for line in output('lsblk', '--raw', '-s', '-n', '-p', '-o', 'NAME,TYPE', root_source).splitlines()
+]
+assert [row[1] for row in rows] == ['crypt', 'part', 'disk'], rows
+root_dm_real = os.path.realpath(root_source)
+root_dm_name = Path(root_dm_real).name
+container_dev = rows[1][0]
+disk_dev = rows[2][0]
+disk_name = Path(os.path.realpath(disk_dev)).name
+
+subprocess.run(['cryptsetup', 'isLuks', '--type', 'luks2', container_dev], check=True)
+luks_uuid = str(UUID(output('cryptsetup', 'luksUUID', container_dev)))
+assert luks_uuid != root_fs_uuid, (luks_uuid, root_fs_uuid)
+
+status = output('cryptsetup', 'status', 'anduinos-root')
+assert re.search(r'^\s*type:\s+LUKS2\s*$', status, re.MULTILINE), status
+flags_match = re.search(r'^\s*flags:\s*(.+)$', status, re.MULTILINE)
+assert flags_match and 'discards' in flags_match.group(1).split(), status
+
+root_table = output('dmsetup', 'table', 'anduinos-root')
+assert 'allow_discards' in root_table.split(), root_table
+
+dump = output('cryptsetup', 'luksDump', container_dev)
+dump_flags = re.search(r'^Flags:\s*(.*)$', dump, re.MULTILINE)
+assert dump_flags is None or 'allow-discards' not in dump_flags.group(1), dump
+
+disk_gran = int(Path(f'/sys/block/{disk_name}/queue/discard_granularity').read_text().strip())
+disk_max = int(Path(f'/sys/block/{disk_name}/queue/discard_max_bytes').read_text().strip())
+dm_gran = int(Path(f'/sys/block/{root_dm_name}/queue/discard_granularity').read_text().strip())
+dm_max = int(Path(f'/sys/block/{root_dm_name}/queue/discard_max_bytes').read_text().strip())
+assert disk_gran > 0 and disk_max > 0, (disk_name, disk_gran, disk_max)
+assert dm_gran > 0 and dm_max > 0, (root_dm_name, dm_gran, dm_max)
+
+def parse_crypttab(text):
+    return [
+        line.split()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith('#')
+    ]
+
+crypttab_entries = parse_crypttab(Path('/etc/crypttab').read_text(encoding='utf-8'))
+root_entries = [entry for entry in crypttab_entries if entry[0] == 'anduinos-root']
+assert len(root_entries) == 1 and len(root_entries[0]) == 4, root_entries
+assert root_entries[0][1:3] == [f'UUID={luks_uuid}', 'none'], root_entries[0]
+root_opts = set(root_entries[0][3].split(','))
+assert {'luks', 'discard', 'x-initrd.attach'}.issubset(root_opts), root_opts
+
+initrd_path = f"/boot/initrd.img-{output('uname', '-r')}"
+initrd_crypttab = output('lsinitrd', '-f', '/etc/crypttab', initrd_path)
+initrd_root_entries = [entry for entry in parse_crypttab(initrd_crypttab) if entry[0] == 'anduinos-root']
+assert len(initrd_root_entries) == 1 and len(initrd_root_entries[0]) == 4, initrd_root_entries
+assert initrd_root_entries[0][1:3] == [f'UUID={luks_uuid}', 'none'], initrd_root_entries[0]
+initrd_root_opts = set(initrd_root_entries[0][3].split(','))
+assert {'luks', 'discard', 'x-initrd.attach'}.issubset(initrd_root_opts), initrd_root_opts
+
+initrd_inventory = output('lsinitrd', initrd_path)
+for forbidden in ('etc/anduinos-luks/machine.key', 'anduinos-unlock.key', 'cryptsetup-keys.d/anduinos-root.key'):
+    assert forbidden not in initrd_inventory, forbidden
+
+machine_key = Path('/etc/anduinos-luks/machine.key')
+assert not machine_key.is_symlink() and machine_key.is_file()
+st = machine_key.stat()
+assert st.st_size == 64 and st.st_uid == 0 and (st.st_mode & 0o777) == 0o600, st
+subprocess.run(
+    ['cryptsetup', 'open', '--type', 'luks2', '--test-passphrase', '--key-file', str(machine_key), container_dev],
+    check=True,
+)
+assert not Path('/anduinos-unlock.key').exists()
+assert not Path('/etc/cryptsetup-keys.d/anduinos-root.key').exists()
+
+grub_enc = Path('/etc/default/grub.d/40-anduinos-encryption.cfg').read_text(encoding='utf-8')
+assert 'GRUB_ENABLE_CRYPTODISK=y' in grub_enc
+assert 'GRUB_ANDUINOS_CRYPT_HANDOFF=y' in grub_enc
+assert f'rd.luks.uuid=luks-{luks_uuid}' in grub_enc
+cmdline = Path('/proc/cmdline').read_text(encoding='utf-8')
+assert f'rd.luks.uuid=luks-{luks_uuid}' in cmdline, cmdline
+
+efi_stub = Path('/boot/efi/EFI/AnduinOS/grub.cfg').read_text(encoding='utf-8')
+expected_dir = '/@root/boot/grub' if filesystem == 'btrfs' else '/boot/grub'
+luks_nodash = luks_uuid.replace('-', '')
+assert f'anduinos_unlock {luks_nodash} {root_fs_uuid} {expected_dir}' in efi_stub, efi_stub
+
+if filesystem == 'btrfs':
+    root_opts_live = output('findmnt', '-n', '-o', 'OPTIONS', '/').split(',')
+    assert 'discard=async' in root_opts_live, root_opts_live
+
+assert output('systemctl', 'is-enabled', 'fstrim.timer') == 'enabled'
+
+probe = Path('/var/tmp/anduinos-trim-acceptance.bin')
+try:
+    with probe.open('wb') as stream:
+        stream.write(b'\x5a' * (32 * 1024 * 1024))
+        stream.flush()
+        os.fsync(stream.fileno())
+    subprocess.run(['sync'], check=True)
+finally:
+    probe.unlink(missing_ok=True)
+subprocess.run(['sync'], check=True)
+
+fstrim_root = output('fstrim', '-v', '/')
+assert 'trimmed' in fstrim_root.lower() and 'not supported' not in fstrim_root.lower(), fstrim_root
+fstrim_all = output('fstrim', '-av')
+assert any(line.startswith('/:') and 'trimmed' in line.lower() for line in fstrim_all.splitlines()), fstrim_all
+
+swap_entries = [entry for entry in crypttab_entries if entry[0] == 'anduinos-swap']
+assert len(swap_entries) == 1 and len(swap_entries[0]) == 4, swap_entries
+assert swap_entries[0][1].startswith('PARTUUID=') and swap_entries[0][2] == '/dev/urandom', swap_entries[0]
+swap_opts = set(swap_entries[0][3].split(','))
+assert {'swap', 'discard'}.issubset(swap_opts), swap_opts
+
+fstab = Path('/etc/fstab').read_text(encoding='utf-8')
+assert '/dev/mapper/anduinos-swap none swap sw,discard=once,pri=10 0 0' in fstab, fstab
+
+swap_dm_real = os.path.realpath('/dev/mapper/anduinos-swap')
+swap_dm_name = Path(swap_dm_real).name
+swap_table = output('dmsetup', 'table', 'anduinos-swap')
+assert 'allow_discards' in swap_table.split(), swap_table
+swap_gran = int(Path(f'/sys/block/{swap_dm_name}/queue/discard_granularity').read_text().strip())
+swap_max = int(Path(f'/sys/block/{swap_dm_name}/queue/discard_max_bytes').read_text().strip())
+assert swap_gran > 0 and swap_max > 0, (swap_dm_name, swap_gran, swap_max)
+
+swaps = [line.split() for line in output('swapon', '--show=NAME,TYPE,PRIO', '--noheadings').splitlines()]
+swap_map = {row[0]: int(row[2]) for row in swaps if len(row) >= 3}
+assert swap_map.get(swap_dm_real) == 10, (swap_dm_real, swap_map)
+assert any(name.startswith('/dev/zram') and prio == 100 for name, prio in swap_map.items()), swap_map
+
+sleep_policy = Path('/etc/systemd/sleep.conf.d/40-anduinos-encrypted-install.conf').read_text(encoding='utf-8')
+for expected_line in ('AllowHibernation=no', 'AllowHybridSleep=no', 'AllowSuspendThenHibernate=no'):
+    assert expected_line in sleep_policy, sleep_policy
+
+print(f'luks-uuid={luks_uuid}')
+print(f'root-dm={root_dm_name} discard_granularity={dm_gran} discard_max_bytes={dm_max}')
+print(f'base-disk={disk_name} discard_granularity={disk_gran} discard_max_bytes={disk_max}')
+print(f'swap-dm={swap_dm_name} discard_granularity={swap_gran} discard_max_bytes={swap_max}')
+print(f'fstrim-root={fstrim_root}')
+print('encrypted-storage-trim=passed')
+ENCRYPTED
+""".replace("__FILESYSTEM__", repr(filesystem))
+
+
+def assert_encrypted_storage_and_trim_contract(
+    console: SerialConsole,
+    scenario: Scenario,
+    evidence: Path,
+) -> None:
+    """Verify LUKS2 root/swap encryption, discard passthrough, and real fstrim."""
+
+    if not scenario.encrypted:
+        raise TestFailure("Encrypted storage/TRIM check used for an unencrypted scenario")
+    _record(
+        console,
+        _encrypted_storage_and_trim_contract_script(scenario.filesystem.value),
+        evidence / "installed-encrypted-trim.txt",
+        timeout=120,
+    )
 
 def _snapshots_manager_contract_script(supported: bool) -> str:
     """Return the installed factory-recovery contract for one filesystem."""

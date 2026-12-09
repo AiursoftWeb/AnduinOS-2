@@ -282,13 +282,47 @@ printf 'MOK_ENROLLED_FINGERPRINT=%s\n' "$expected"
         mount_options = (
             "-o subvol=@root" if scenario.filesystem.value == "btrfs" else ""
         )
-        script = f"""
-set -euo pipefail
+        remote_key = ""
+        if scenario.encrypted:
+            remote_key = f"/run/anduinos-target-key-{uuid.uuid4().hex}"
+            with tempfile.NamedTemporaryFile(
+                mode="wb", prefix="anduinos-target-key-", delete=False
+            ) as stream:
+                local_key = Path(stream.name)
+                stream.write(self.defaults.disk_password.encode("utf-8"))
+            try:
+                vm.serial.upload(local_key, remote_key, mode=0o600)
+            finally:
+                local_key.unlink(missing_ok=True)
+            open_block = f"""
+key_file={shlex.quote(remote_key)}
+mapper_name=anduinos-acceptance-target
+luks_device=$(lsblk -pnro NAME,FSTYPE,TYPE | awk '$2 == "crypto_LUKS" && $3 == "part" {{ print $1; exit }}')
+test -b "$luks_device"
+cryptsetup isLuks --type luks2 "$luks_device"
+cryptsetup open --type luks2 --allow-discards --key-file "$key_file" "$luks_device" "$mapper_name"
+root_device="/dev/mapper/$mapper_name"
+test -b "$root_device"
+"""
+            cleanup_extra = 'cryptsetup close "$mapper_name" 2>/dev/null || true; rm -f "$key_file" 2>/dev/null || true;'
+            initrd_crypttab_check = r"""
+initrd_crypttab=$(lsinitrd -f /etc/crypttab "$mountpoint/boot/$initrd")
+printf '%s\n' "$initrd_crypttab" | grep -Eq '^anduinos-root[[:space:]]+UUID=[0-9a-f-]+[[:space:]]+none[[:space:]]+.*discard.*x-initrd\.attach|^anduinos-root[[:space:]]+UUID=[0-9a-f-]+[[:space:]]+none[[:space:]]+.*x-initrd\.attach.*discard'
+printf 'ANDUINOS_INITRD_CRYPTTAB_DISCARD=ok\n'
+"""
+        else:
+            open_block = f"""
 root_device=$(lsblk -pnro NAME,FSTYPE,TYPE,LABEL | awk '$2 == "{scenario.filesystem.value}" && $3 == "part" && $4 != "AOS_RECOVERY" {{ print $1; exit }}')
 test -b "$root_device"
+"""
+            cleanup_extra = ""
+            initrd_crypttab_check = ""
+        script = f"""
+set -euo pipefail
 mountpoint=$(mktemp -d /run/anduinos-target.XXXXXX)
-cleanup() {{ umount "$mountpoint" 2>/dev/null || true; rmdir "$mountpoint" 2>/dev/null || true; }}
+cleanup() {{ umount "$mountpoint" 2>/dev/null || true; rmdir "$mountpoint" 2>/dev/null || true; {cleanup_extra} }}
 trap cleanup EXIT
+{open_block}
 mount {mount_options} "$root_device" "$mountpoint"
 test -s "$mountpoint/boot/grub/grub.cfg"
 grub-script-check "$mountpoint/boot/grub/grub.cfg"
@@ -302,6 +336,7 @@ test -s /cdrom/LiveOS/vmlinuz
 target_kernel_sha256=$(sha256sum "$mountpoint/boot/$kernel" | awk '{{ print $1 }}')
 iso_kernel_sha256=$(sha256sum /cdrom/LiveOS/vmlinuz | awk '{{ print $1 }}')
 lsinitrd "$mountpoint/boot/$initrd" >/dev/null
+{initrd_crypttab_check}
 printf 'ANDUINOS_TARGET_KERNEL_SHA256=%s\n' "$target_kernel_sha256"
 printf 'ANDUINOS_ISO_KERNEL_SHA256=%s\n' "$iso_kernel_sha256"
 printf 'ANDUINOS_INITRD_CHECK=ok\n'
@@ -324,7 +359,11 @@ grub-editenv "$mountpoint/boot/grub/grubenv" list
 {render_installed_grub_instrumentation(self.architecture, mounted_target=True)}
 sync
 """
-        result = vm.serial.run(script, timeout=120)
+        try:
+            result = vm.serial.run(script, timeout=120)
+        finally:
+            if remote_key:
+                vm.serial.run(f"rm -f {shlex.quote(remote_key)}", timeout=15, check=False)
         (artifacts / "target-grub-one-shot.txt").write_text(
             result.stdout + "\n", encoding="utf-8"
         )
@@ -352,6 +391,10 @@ if printf '%s\n' "$mount_targets" | grep -Eq '^/target($|/)|^/run/anduinos-targe
 fi
 if find /run -maxdepth 1 -type d -name 'anduinos-target.*' -print -quit | grep -q .; then
     echo 'Harness target mount directory remains' >&2
+    exit 1
+fi
+if [ -e /dev/mapper/anduinos-acceptance-target ] || [ -e /dev/mapper/anduinos-root ]; then
+    echo 'Encrypted target device-mapper mapping remains active in Live' >&2
     exit 1
 fi
 printf 'temporary-target-mounts=clean\n'

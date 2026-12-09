@@ -497,3 +497,19 @@ recognition language must reach listening without calibration or rewriting that
 cache. D-Bus transitions, cache snapshots, package versions, keyboard/pointer
 requests and screenshots are retained; physical microphone hardware is not required.
 Package/download errors fail the check.
+
+## Encrypted installation and TRIM passthrough
+
+`uefi-nosb-offline-btrfs-encrypted` exercises a full Pro LUKS2 installation on
+both AMD64 and ARM64. The QEMU target drive enables `discard=unmap`, the
+installer UI configures a disk password, verifies the recovery-key gate and
+encrypted swap default, and asserts `Disk encryption: LUKS2` on the summary.
+Live target-boot inspection opens the LUKS2 container transiently with a
+root-only keyfile, verifies initrd `/etc/crypttab` contains `discard`, and
+closes the mapping before shutdown. On first target boot, the harness observes
+the graphical GRUB unlock prompt, submits the passphrase through QMP, and then
+verifies both encrypted Recovery Environment binding (including a live
+`/usr/libexec/anduinos-recovery-env deploy --if-present` re-deploy with
+`luks,discard,x-initrd.attach`) and `storage.encrypted-trim` (LUKS2 root and
+swap `allow_discards`, non-zero sysfs discard limits, Btrfs `discard=async`,
+`fstrim.timer`, real `fstrim -v /` and `fstrim -av`, and disabled hibernation).
