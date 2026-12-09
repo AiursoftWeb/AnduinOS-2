@@ -549,3 +549,34 @@ class Arm64TcgResilienceTests(unittest.TestCase):
             if "initrd_listing=$(lsinitrd /cdrom/LiveOS/initrd)" in call.args[0]
         )
         self.assertGreaterEqual(live_env_call.kwargs["timeout"], 600)
+
+    def test_assert_installed_environment_scales_ready_wait_and_logs_status(self):
+        from assertions.install import assert_installed_environment
+        from framework.model import Architecture, TestMatrix
+
+        console = Mock()
+        console.timeout = 120
+        console.run.return_value = CommandResult("", 0)
+        scenario = TestMatrix.load(ROOT / "cases/install.json").scenarios[0]
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch("assertions.install._assert_boot_packages"),
+                patch("assertions.install._assert_about_license_contract"),
+                patch("assertions.install._assert_optional_software"),
+                patch("assertions.install._assert_automatic_login_configuration"),
+                patch("assertions.install._assert_secure_boot"),
+                patch("assertions.install._assert_ssh_units"),
+            ):
+                assert_installed_environment(
+                    console,
+                    scenario,
+                    Architecture.ARM64,
+                    "anduinostest",
+                    "tt-view-71",
+                    Path(directory),
+                    session_timeout_seconds=600,
+                )
+        script = console.run.call_args_list[0].args[0]
+        self.assertIn("for _ in $(seq 1 600); do", script)
+        self.assertIn("systemctl --no-pager --full status graphical.target gdm.service", script)
+        self.assertGreaterEqual(console.run.call_args_list[0].kwargs["timeout"], 720)

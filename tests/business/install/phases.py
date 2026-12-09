@@ -483,6 +483,7 @@ fi
                 self.defaults.username,
                 self.defaults.hostname.casefold(),
                 artifacts,
+                session_timeout_seconds=self.options.boot_timeout_seconds,
             )
         with self._check(scenario, "installed.system-release"):
             assert_system_release(

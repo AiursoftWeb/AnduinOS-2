@@ -748,20 +748,26 @@ def assert_installed_environment(
     username: str,
     expected_hostname: str,
     evidence: Path,
+    *,
+    session_timeout_seconds: int = 120,
 ) -> None:
     root_type = scenario.filesystem.value
     packages = " ".join(LIVE_ONLY_PACKAGES)
+    ready_timeout = max(90, session_timeout_seconds)
     common = f"""
 set -euo pipefail
 ready=false
-for _ in $(seq 1 90); do
+for _ in $(seq 1 {ready_timeout}); do
     if systemctl is-active --quiet graphical.target && systemctl is-active --quiet gdm.service; then
         ready=true
         break
     fi
     sleep 1
 done
-test "$ready" = true
+if [ "$ready" != true ]; then
+    systemctl --no-pager --full status graphical.target gdm.service || true
+    exit 1
+fi
 systemctl is-active --quiet graphical.target
 systemctl is-active --quiet gdm.service
 test "$(findmnt -n -o FSTYPE /)" = {root_type}
@@ -802,7 +808,12 @@ printf 'root-filesystem=%s\\n' "$(findmnt -n -o FSTYPE /)"
 printf 'hostname=%s\\n' "$(hostname)"
 printf 'graphical-target=active\\ngdm=active\\ndpkg-audit=clean\\n'
 """
-    _record(console, common, evidence / "installed-common.txt")
+    _record(
+        console,
+        common,
+        evidence / "installed-common.txt",
+        timeout=_command_timeout(console, ready_timeout + 120),
+    )
     _assert_boot_packages(console, architecture, evidence)
     _assert_about_license_contract(console, scenario, evidence)
     _assert_optional_software(console, scenario, username, evidence)
