@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -561,15 +562,25 @@ def click_button(key: str, timeout: float = 30) -> None:
     raise UiFailure(f"Exact button click remained unavailable: {key!r}")
 
 
-def click_exact_name(value: str, timeout: float = 60) -> None:
+def click_exact_name(
+    value: str,
+    timeout: float = 60,
+    *,
+    application_name: str | None = None,
+) -> None:
     """Focus one exact dynamic row and activate it with real QEMU input."""
 
     deadline = time.monotonic() + timeout
     input_count = 0
     while time.monotonic() < deadline:
+        nodes = (
+            visible_application_nodes(application_name)
+            if application_name
+            else visible_nodes()
+        )
         candidates = [
             item
-            for item in visible_nodes()
+            for item in nodes
             if name(item) == value
         ]
         candidates.sort(

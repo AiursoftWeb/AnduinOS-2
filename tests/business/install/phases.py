@@ -346,16 +346,19 @@ printf 'mode=persistent-second-boot\nsentinel=survived\ndevice=%s\nupperdir=%s\n
             ),
             managed=True,
         )
-        result = _run_with_qmp_key_requests(
-            vm,
-            command,
-            timeout=self.options.install_timeout_seconds + 300,
-            secret_texts=(
-                {"wifi-password": wifi_lab.password}
-                if wifi_lab is not None
-                else None
-            ),
-        )
+        with _inhibit_desktop_idle(
+            vm.serial, user, artifacts, artifact_prefix="live-"
+        ):
+            result = _run_with_qmp_key_requests(
+                vm,
+                command,
+                timeout=self.options.install_timeout_seconds + 300,
+                secret_texts=(
+                    {"wifi-password": wifi_lab.password}
+                    if wifi_lab is not None
+                    else None
+                ),
+            )
         (artifacts / "atspi-events.jsonl").write_text(
             result.stdout + "\n", encoding="utf-8"
         )

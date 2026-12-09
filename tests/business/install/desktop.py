@@ -223,7 +223,8 @@ class DesktopIntegrationChecks:
         previous: tuple[int, int] | None,
     ) -> tuple[tuple[int, int], str]:
         assert vm.serial is not None
-        deadline = time.monotonic() + 45
+        acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
+        deadline = time.monotonic() + (120 if acceleration != "kvm" else 45)
         last = ""
         changed_mode: tuple[int, int] | None = None
         while time.monotonic() < deadline:

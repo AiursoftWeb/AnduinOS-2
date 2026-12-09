@@ -114,7 +114,13 @@ runuser -u "$user" -- env \
 
 
 @contextmanager
-def _inhibit_desktop_idle(console, user: str, artifacts: Path):
+def _inhibit_desktop_idle(
+    console,
+    user: str,
+    artifacts: Path,
+    *,
+    artifact_prefix: str = "",
+):
     """Keep graphical checks unlocked without changing the product's lock policy."""
     unit = f"anduinos-acceptance-idle-{uuid.uuid4().hex}"
     acquire = f"""
@@ -154,23 +160,40 @@ while :; do
 done
 printf '%s\\n' "$inhibitors"
 """
+    body_failed = False
     try:
         result = console.run(
             _desktop_command(user, ("bash", "-c", acquire)),
             timeout=45, check=False,
         )
-        (artifacts / "desktop-idle-inhibitor-acquire.txt").write_text(result.stdout)
+        (artifacts / f"{artifact_prefix}desktop-idle-inhibitor-acquire.txt").write_text(
+            result.stdout
+        )
         if result.returncode:
             raise TestFailure("Could not inhibit idle in the unlocked desktop session")
-        yield
+        try:
+            yield
+        except BaseException:
+            body_failed = True
+            raise
     finally:
-        result = console.run(
-            _desktop_command(user, ("bash", "-c", release)),
-            timeout=30, check=False,
-        )
-        (artifacts / "desktop-idle-inhibitor-release.txt").write_text(result.stdout)
-        if result.returncode:
-            raise TestFailure("Could not release the desktop idle inhibitor")
+        try:
+            result = console.run(
+                _desktop_command(user, ("bash", "-c", release)),
+                timeout=30, check=False,
+            )
+        except Exception as error:
+            (
+                artifacts / f"{artifact_prefix}desktop-idle-inhibitor-release.txt"
+            ).write_text(f"release-error: {error}\n")
+            if not body_failed:
+                raise
+        else:
+            (
+                artifacts / f"{artifact_prefix}desktop-idle-inhibitor-release.txt"
+            ).write_text(result.stdout)
+            if result.returncode and not body_failed:
+                raise TestFailure("Could not release the desktop idle inhibitor")
 
 
 def _retrieve_tree(console, remote_root: str, destination: Path) -> None:
@@ -269,7 +292,9 @@ def _authenticate_gdm_account(
 
 def _login_gdm(vm: QemuVm, username: str, password: str, timeout: float) -> None:
     assert vm.qmp is not None and vm.serial is not None
-    deadline = time.monotonic() + timeout
+    acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
+    effective_timeout = max(timeout, 360.0) if acceleration != "kvm" else float(timeout)
+    deadline = time.monotonic() + effective_timeout
     remote = "/run/anduinos-acceptance-gdm"
     prepared = False
     submitted = False

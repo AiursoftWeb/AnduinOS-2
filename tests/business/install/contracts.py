@@ -232,29 +232,31 @@ test -e /usr/share/icons/Fluent-dark-cursors/cursors/left_ptr
                 f"{remote_root}/evidence",
             ),
         )
-        result = vm.serial.run(command, timeout=180, check=False)
-        with (artifacts / "atspi-events.jsonl").open("a", encoding="utf-8") as stream:
-            stream.write(result.stdout + "\n")
-        _retrieve_tree(
-            vm.serial,
-            remote_root,
-            artifacts / "guest-font-evidence",
-        )
-        _retrieve_file(
-            vm.serial,
-            "/tmp/anduinos-font-fixture.stdout",
-            artifacts / "font-fixture.stdout",
-        )
-        if result.returncode != 0:
-            raise TestFailure(
-                "GTK font rendering fixture failed through AT-SPI:\n"
-                + result.stdout[-8000:]
+        try:
+            result = vm.serial.run(command, timeout=180, check=False)
+            with (artifacts / "atspi-events.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(result.stdout + "\n")
+            _retrieve_tree(
+                vm.serial,
+                remote_root,
+                artifacts / "guest-font-evidence",
             )
-        time.sleep(1)
-        screenshot = vm.screenshot("font-rendering")
-        assert_font_fixture(screenshot, artifacts / "font-rendering-analysis.json")
-        vm.serial.run(
-            "pkill -f '/run/anduinos-acceptance-fonts/font_fixture.py' || true",
-            timeout=30,
-            check=False,
-        )
+            _retrieve_file(
+                vm.serial,
+                "/tmp/anduinos-font-fixture.stdout",
+                artifacts / "font-fixture.stdout",
+            )
+            if result.returncode != 0:
+                raise TestFailure(
+                    "GTK font rendering fixture failed through AT-SPI:\n"
+                    + result.stdout[-8000:]
+                )
+            time.sleep(1)
+            screenshot = vm.screenshot("font-rendering")
+            assert_font_fixture(screenshot, artifacts / "font-rendering-analysis.json")
+        finally:
+            vm.serial.run(
+                "pkill -f '/run/anduinos-acceptance-fonts/font_fixture.py' || true",
+                timeout=30,
+                check=False,
+            )
