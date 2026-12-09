@@ -148,9 +148,12 @@ class InstallationContracts:
 set -euo pipefail
 theme=$(gsettings get org.gnome.desktop.interface cursor-theme)
 size=$(gsettings get org.gnome.desktop.interface cursor-size)
-printf 'cursor-theme=%s\ncursor-size=%s\n' "$theme" "$size"
+user_timeout_stop=$(systemctl --user show -p DefaultTimeoutStopUSec --value)
+printf 'cursor-theme=%s\ncursor-size=%s\nuser-timeout-stop=%s\n' \
+    "$theme" "$size" "$user_timeout_stop"
 test "$theme" = "'Fluent-dark-cursors'"
 test "$size" = 32
+test "$user_timeout_stop" = 10s
 test -d /usr/share/icons/Fluent-dark-cursors/cursors
 test -e /usr/share/icons/Fluent-dark-cursors/cursors/left_ptr
 """

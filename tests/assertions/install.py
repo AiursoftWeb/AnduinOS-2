@@ -161,6 +161,9 @@ _FORBIDDEN_IMAGE_PACKAGE_ERE = "^(" + "|".join(
 RELEASE_CONTRACT_CHECKS = (
     "packages.installed-junk-absent",
     "system.inotify-max-user-instances",
+    "system.user-shutdown-timeout",
+    "desktop.switcheroo-control",
+    "storage.btrfs-nocow-policy",
     "terminal.ptyxis-initial-size",
     "desktop.mime-defaults",
     "command.why-placeholder",
@@ -1632,6 +1635,106 @@ printf '%s' "$emoji_font" | grep -q 'Twemoji'
 test -s /usr/share/fonts/Twemoji/twemoji-colr.ttf
 grep -a -q COLR /usr/share/fonts/Twemoji/twemoji-colr.ttf
 grep -a -q CPAL /usr/share/fonts/Twemoji/twemoji-colr.ttf
+"""
+    elif identifier == "system.user-shutdown-timeout":
+        script = r"""
+set -euo pipefail
+dropin=/usr/lib/systemd/user.conf.d/20-anduinos-shutdown-timeout.conf
+test -s "$dropin"
+test ! -e /usr/lib/systemd/system.conf.d/20-anduinos-shutdown-timeout.conf
+grep -Fx 'DefaultTimeoutStopSec=10s' "$dropin"
+user_conf=$(systemd-analyze cat-config systemd/user.conf)
+printf '%s\n' "$user_conf" | grep -Fq "# $dropin"
+effective_user_stop=$(printf '%s\n' "$user_conf" | awk -F= '
+    /^[[:space:]]*DefaultTimeoutStopSec[[:space:]]*=/ {
+        val = $2
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+    }
+    END { print val }
+')
+system_stop=$(systemctl show -p DefaultTimeoutStopUSec --value)
+printf 'user-dropin=%s\neffective-user-timeout-stop=%s\nsystem-timeout-stop=%s\n' \
+    "$dropin" "$effective_user_stop" "$system_stop"
+test "$effective_user_stop" = 10s
+test "$system_stop" = '1min 30s'
+"""
+    elif identifier == "desktop.switcheroo-control":
+        script = r"""
+set -euo pipefail
+dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' switcheroo-control | grep '^ii '
+enabled=$(systemctl is-enabled switcheroo-control.service)
+active=$(systemctl is-active switcheroo-control.service)
+has_dual_gpu=$(busctl --system get-property \
+    net.hadess.SwitcherooControl \
+    /net/hadess/SwitcherooControl \
+    net.hadess.SwitcherooControl HasDualGpu)
+switcheroo_list=$(switcherooctl list)
+printf 'switcheroo-enabled=%s\nswitcheroo-active=%s\nhas-dual-gpu=%s\n' \
+    "$enabled" "$active" "$has_dual_gpu"
+printf 'switcherooctl-list:\n%s\n' "$switcheroo_list"
+test "$enabled" = enabled
+test "$active" = active
+printf '%s\n' "$has_dual_gpu" | grep -Eq '^b (true|false)$'
+"""
+    elif identifier == "storage.btrfs-nocow-policy":
+        script = r"""
+set -euo pipefail
+tmpfiles_conf=/usr/lib/tmpfiles.d/20-anduinos-btrfs-nocow.conf
+test -s "$tmpfiles_conf"
+active_rules=$(grep -Ev '^[[:space:]]*(#|$)' "$tmpfiles_conf")
+printf 'tmpfiles-rules:\n%s\n' "$active_rules"
+for expected_path in \
+    /var/lib/libvirt/images \
+    /var/tmp \
+    /var/lib/postgresql \
+    /var/lib/mariadb \
+    /var/lib/mysql; do
+    printf '%s\n' "$active_rules" | grep -Eq "^h[[:space:]]+${expected_path}[[:space:]]+-[[:space:]]+-[[:space:]]+-[[:space:]]+-[[:space:]]+\+C$"
+done
+for excluded_path in /var/lib/containers /var/lib/docker /home; do
+    ! printf '%s\n' "$active_rules" | grep -Fq "$excluded_path"
+done
+systemd-tmpfiles --create "$tmpfiles_conf"
+for db_dir in /var/lib/postgresql /var/lib/mariadb /var/lib/mysql; do
+    test ! -e "$db_dir"
+done
+var_tmp_mode=$(stat -c '%a' /var/tmp)
+printf 'var-tmp-mode=%s\n' "$var_tmp_mode"
+test "$var_tmp_mode" = 1777
+root_fstype=$(findmnt -n -o FSTYPE /)
+printf 'root-fstype=%s\n' "$root_fstype"
+if [ "$root_fstype" = btrfs ]; then
+    libvirt_fstype=$(findmnt -n -o FSTYPE /var/lib/libvirt/images)
+    libvirt_opts=$(findmnt -n -o OPTIONS /var/lib/libvirt/images)
+    containers_fstype=$(findmnt -n -o FSTYPE /var/lib/containers)
+    containers_opts=$(findmnt -n -o OPTIONS /var/lib/containers)
+    libvirt_attrs=$(lsattr -d /var/lib/libvirt/images | awk '{print $1}')
+    var_tmp_attrs=$(lsattr -d /var/tmp | awk '{print $1}')
+    containers_attrs=$(lsattr -d /var/lib/containers | awk '{print $1}')
+    printf 'libvirt-fstype=%s\nlibvirt-opts=%s\nlibvirt-attrs=%s\n' \
+        "$libvirt_fstype" "$libvirt_opts" "$libvirt_attrs"
+    printf 'containers-fstype=%s\ncontainers-opts=%s\ncontainers-attrs=%s\n' \
+        "$containers_fstype" "$containers_opts" "$containers_attrs"
+    printf 'var-tmp-attrs=%s\n' "$var_tmp_attrs"
+    test "$libvirt_fstype" = btrfs
+    printf '%s\n' "$libvirt_opts" | grep -Eq '(^|,)subvol=/@libvirt(,|$)'
+    test "$containers_fstype" = btrfs
+    printf '%s\n' "$containers_opts" | grep -Eq '(^|,)subvol=/@containers(,|$)'
+    case "$libvirt_attrs" in *C*) ;; *) echo 'Missing +C on /var/lib/libvirt/images' >&2; exit 1 ;; esac
+    case "$var_tmp_attrs" in *C*) ;; *) echo 'Missing +C on /var/tmp' >&2; exit 1 ;; esac
+    case "$containers_attrs" in *C*) echo 'Unexpected +C on /var/lib/containers' >&2; exit 1 ;; esac
+    libvirt_probe=$(mktemp /var/lib/libvirt/images/.anduinos-nocow-probe.XXXXXX)
+    var_tmp_probe=$(mktemp /var/tmp/.anduinos-nocow-probe.XXXXXX)
+    trap 'rm -f "$libvirt_probe" "$var_tmp_probe"' EXIT
+    libvirt_file_attrs=$(lsattr "$libvirt_probe" | awk '{print $1}')
+    var_tmp_file_attrs=$(lsattr "$var_tmp_probe" | awk '{print $1}')
+    printf 'libvirt-probe-attrs=%s\nvar-tmp-probe-attrs=%s\n' \
+        "$libvirt_file_attrs" "$var_tmp_file_attrs"
+    case "$libvirt_file_attrs" in *C*) ;; *) echo 'New file in /var/lib/libvirt/images did not inherit +C' >&2; exit 1 ;; esac
+    case "$var_tmp_file_attrs" in *C*) ;; *) echo 'New file in /var/tmp did not inherit +C' >&2; exit 1 ;; esac
+    rm -f "$libvirt_probe" "$var_tmp_probe"
+    trap - EXIT
+fi
 """
     elif identifier == "boot.plymouth-theme-selection":
         script = r"""

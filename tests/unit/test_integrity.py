@@ -205,6 +205,12 @@ test \"$value\" = 'nested quotes'
             script = "\n".join(console.scripts)
         self.assertEqual(len(RELEASE_CONTRACT_CHECKS), len(console.scripts))
         self.assertIn("fs.inotify.max_user_instances", script)
+        self.assertIn("20-anduinos-shutdown-timeout.conf", script)
+        self.assertIn("DefaultTimeoutStopSec=10s", script)
+        self.assertIn("net.hadess.SwitcherooControl", script)
+        self.assertIn("switcherooctl list", script)
+        self.assertIn("20-anduinos-btrfs-nocow.conf", script)
+        self.assertIn("subvol=/@libvirt", script)
         self.assertIn("get_ptyxis_setting range", script)
         self.assertIn("get_ptyxis_setting get", script)
         self.assertIn("(uint32 80, uint32 24)", script)
@@ -240,6 +246,35 @@ test \"$value\" = 'nested quotes'
             "fs.inotify.max_user_instances",
             scripts["system.inotify-max-user-instances"],
         )
+        timeout_script = scripts["system.user-shutdown-timeout"]
+        self.assertIn(
+            "/usr/lib/systemd/user.conf.d/20-anduinos-shutdown-timeout.conf",
+            timeout_script,
+        )
+        self.assertIn(
+            "test ! -e /usr/lib/systemd/system.conf.d/20-anduinos-shutdown-timeout.conf",
+            timeout_script,
+        )
+        self.assertIn("systemd-analyze cat-config systemd/user.conf", timeout_script)
+        self.assertIn('test "$effective_user_stop" = 10s', timeout_script)
+        self.assertIn("test \"$system_stop\" = '1min 30s'", timeout_script)
+        switcheroo_script = scripts["desktop.switcheroo-control"]
+        self.assertIn("switcheroo-control.service", switcheroo_script)
+        self.assertIn("net.hadess.SwitcherooControl", switcheroo_script)
+        self.assertIn("HasDualGpu", switcheroo_script)
+        self.assertIn("switcherooctl list", switcheroo_script)
+        nocow_script = scripts["storage.btrfs-nocow-policy"]
+        self.assertIn(
+            "/usr/lib/tmpfiles.d/20-anduinos-btrfs-nocow.conf",
+            nocow_script,
+        )
+        self.assertIn("systemd-tmpfiles --create", nocow_script)
+        self.assertIn("subvol=/@libvirt", nocow_script)
+        self.assertIn("subvol=/@containers", nocow_script)
+        self.assertIn("Missing +C on /var/lib/libvirt/images", nocow_script)
+        self.assertIn("Missing +C on /var/tmp", nocow_script)
+        self.assertIn("Unexpected +C on /var/lib/containers", nocow_script)
+        self.assertIn("for db_dir in /var/lib/postgresql /var/lib/mariadb /var/lib/mysql", nocow_script)
         ptyxis_script = scripts["terminal.ptyxis-initial-size"]
         self.assertIn("runuser -u anduinostest", ptyxis_script)
         self.assertIn("HOME=/home/anduinostest", ptyxis_script)
@@ -259,6 +294,14 @@ test \"$value\" = 'nested quotes'
             "/etc/alternatives/default.plymouth",
             scripts["boot.plymouth-theme-selection"],
         )
+        contracts_source = (ROOT / "business/install/contracts.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "systemctl --user show -p DefaultTimeoutStopUSec --value",
+            contracts_source,
+        )
+        self.assertIn('test "$user_timeout_stop" = 10s', contracts_source)
         with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(
             ValueError,
             "Unknown release contract",
