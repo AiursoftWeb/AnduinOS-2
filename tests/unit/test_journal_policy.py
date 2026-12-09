@@ -15,6 +15,7 @@ from assertions.journal import (
     merge_journal_entries,
     parse_journal_jsonl,
     render_guest_collection_script,
+    render_tdx_host_script,
     render_verdict,
 )
 from business.install import ScenarioRunner
@@ -241,6 +242,63 @@ class JournalClassificationTests(unittest.TestCase):
                 )
                 self.assertFalse(verdict.passed)
                 self.assertTrue(verdict.blockers)
+
+    def test_render_tdx_host_script_scopes_7_3_0_generic_kernels_with_evidence(self):
+        import io
+        import shlex
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        command = shlex.split(render_tdx_host_script())
+        self.assertEqual(["python3", "-c"], command[:2])
+        script = command[2]
+
+        def run_probe(release, *, machine="x86_64", config="CONFIG_INTEL_TDX_HOST=y\n",
+                      cpuinfo="flags\t\t: fpu lm\n", cmdline="BOOT_IMAGE=/vmlinuz"):
+            with tempfile.TemporaryDirectory() as directory:
+                root_dir = Path(directory)
+                boot = root_dir / "boot"
+                proc = root_dir / "proc"
+                boot.mkdir()
+                proc.mkdir()
+                (boot / f"config-{release}").write_text(config, encoding="utf-8")
+                (proc / "cpuinfo").write_text(cpuinfo, encoding="utf-8")
+                (proc / "cmdline").write_text(cmdline, encoding="utf-8")
+
+                orig_path = Path
+
+                def mapped_path(value):
+                    if value == "/boot":
+                        return boot
+                    if value == "/proc/cpuinfo":
+                        return proc / "cpuinfo"
+                    if value == "/proc/cmdline":
+                        return proc / "cmdline"
+                    return orig_path(value)
+
+                stdout = io.StringIO()
+                with (
+                    patch("platform.machine", return_value=machine),
+                    patch("platform.release", return_value=release),
+                    patch("pathlib.Path", side_effect=mapped_path),
+                    redirect_stdout(stdout),
+                ):
+                    exec(script, {})
+                return json.loads(stdout.getvalue())
+
+        for release in ("7.3.0-10-generic", "7.3.0-15-generic", "7.3.0-22-generic"):
+            with self.subTest(release=release):
+                self.assertTrue(run_probe(release)["tdx_host_unavailable"])
+
+        for label, kwargs in (
+            ("other-kernel-series", {"release": "7.4.0-1-generic"}),
+            ("arm64", {"release": "7.3.0-15-generic", "machine": "aarch64"}),
+            ("host-has-tdx", {"release": "7.3.0-15-generic", "cpuinfo": "flags\t\t: fpu tdx_host_platform\n"}),
+            ("explicit-tdx", {"release": "7.3.0-15-generic", "cmdline": "quiet tdx=on"}),
+            ("missing-config", {"release": "7.3.0-15-generic", "config": ""}),
+        ):
+            with self.subTest(case=label):
+                self.assertFalse(run_probe(**kwargs)["tdx_host_unavailable"])
 
     def test_polkit_exited_subject_is_limited_to_panel_pin_session_recreation(self):
         subject = entry(

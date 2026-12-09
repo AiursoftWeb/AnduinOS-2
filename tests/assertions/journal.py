@@ -347,6 +347,7 @@ def render_tdx_host_script() -> str:
     program = r"""
 import json
 import platform
+import re
 from pathlib import Path
 
 release = platform.release()
@@ -359,7 +360,7 @@ cmdline = Path('/proc/cmdline').read_text().split()
 explicit_tdx = any(item.split('=', 1)[0] in {'tdx', 'kvm_intel.tdx'} for item in cmdline)
 eligible = (
     platform.machine() == 'x86_64'
-    and release == '7.3.0-10-generic'
+    and bool(re.fullmatch(r'7\.3\.0-\d+-generic', release))
     and 'CONFIG_INTEL_TDX_HOST=y' in config.splitlines()
     and bool(cpu_flags)
     and all('tdx_host_platform' not in flags for flags in cpu_flags)

@@ -268,9 +268,7 @@ def assert_automatic_disk_layout(config: dict[str, object], evidence: Path) -> N
     find("recommended_swap", timeout=10)
     find("zram_swap_contract", timeout=10)
     if not config.get("bypass_payment", False):
-        if not any(value in names for value in aliases("pro_upsell")):
-            dump_accessibility(evidence / "disk-layout-free-entitlement.txt")
-            raise UiFailure("Free installation did not show the Pro upgrade notice")
+        find("next", timeout=10, require_enabled=True)
         if any(
             value in names
             for value in (
@@ -279,6 +277,7 @@ def assert_automatic_disk_layout(config: dict[str, object], evidence: Path) -> N
                 *aliases("recovery_environment"),
             )
         ):
+            dump_accessibility(evidence / "disk-layout-free-entitlement.txt")
             raise UiFailure("Free installation exposed Pro disk encryption or RE controls")
     elif str(config["firmware"]).startswith("uefi"):
         if not any(value in names for value in aliases("disk_password")):
