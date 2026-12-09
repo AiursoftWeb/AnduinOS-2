@@ -445,6 +445,7 @@ class Arm64TcgResilienceTests(unittest.TestCase):
             }
         )
         console = Mock()
+        console.timeout = 120
         console.run.side_effect = [
             CommandResult("shell-pid=42\n", 0),
             *[CommandResult('{"ready":false}', 1)] * 4,
@@ -468,14 +469,24 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         qmp = Mock()
         with tempfile.TemporaryDirectory() as directory:
             assert_live_notifications_quiet(
-                console, qmp, Path(directory), dialog_attempts=8
+                console,
+                qmp,
+                Path(directory),
+                dialog_attempts=8,
+                input_sources_attempts=120,
             )
         self.assertEqual(5, sum(call.args[0] == "alt-f2" for call in qmp.send_key.call_args_list))
+        prereq_call = console.run.call_args_list[0]
+        self.assertIn("for attempt in $(seq 1 120)", prereq_call.args[0])
+        self.assertGreaterEqual(prereq_call.kwargs["timeout"], 390)
 
     def test_run_live_phase_passes_extended_dialog_attempts_for_tcg(self):
         from framework.model import Architecture, LiveMode, Network
 
-        for acceleration, expected_attempts in (("tcg", 8), ("kvm", 3)):
+        for acceleration, expected_attempts, expected_input_attempts in (
+            ("tcg", 8, 120),
+            ("kvm", 3, 30),
+        ):
             with self.subTest(acceleration=acceleration):
                 runner = InstallationPhases()
                 runner.defaults = SimpleNamespace()
@@ -523,6 +534,10 @@ class Arm64TcgResilienceTests(unittest.TestCase):
                         runner._run_live_phase(vm, scenario, Path(directory))
                 notif_mock.assert_called_once()
                 self.assertEqual(expected_attempts, notif_mock.call_args.kwargs["dialog_attempts"])
+                self.assertEqual(
+                    expected_input_attempts,
+                    notif_mock.call_args.kwargs["input_sources_attempts"],
+                )
 
     def test_assert_live_environment_scales_timeout_above_default_120s(self):
         from assertions.install import assert_live_environment

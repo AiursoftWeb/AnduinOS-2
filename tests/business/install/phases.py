@@ -47,6 +47,7 @@ class InstallationPhases:
                         vm.qmp,
                         artifacts,
                         dialog_attempts=8 if acceleration != "kvm" else 3,
+                        input_sources_attempts=120 if acceleration != "kvm" else 30,
                     )
                     vm.screenshot("live-notifications-quiet")
             wifi_state = None

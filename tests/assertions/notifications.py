@@ -81,7 +81,12 @@ def validate_quiet_start(report: object) -> None:
 
 
 def assert_live_notifications_quiet(
-    console, qmp, evidence: Path, *, dialog_attempts: int = 3
+    console,
+    qmp,
+    evidence: Path,
+    *,
+    dialog_attempts: int = 3,
+    input_sources_attempts: int = 30,
 ) -> None:
     """Inventory existing startup notifications, then observe additions for 10s.
 
@@ -89,6 +94,8 @@ def assert_live_notifications_quiet(
     enabling unsafe D-Bus Eval, restarting Shell, or disabling any extension.
     It closes itself before the idle observation; notifications are not cleared.
     """
+    if input_sources_attempts < 1:
+        raise ValueError('input_sources_attempts must be positive')
     fixture = Path(__file__).resolve().parents[1] / 'fixtures/live_notifications.mjs'
     before = console.run(r"""
 set -euo pipefail
@@ -101,7 +108,7 @@ test -S "/run/user/$uid/bus"
 # Shell can exist before its first-login regional initialization has populated
 # input sources. Wait only for that empty startup state; never rewrite it or
 # tolerate a populated, incorrect layout.
-for attempt in $(seq 1 30); do
+for attempt in $(seq 1 __INPUT_SOURCES_ATTEMPTS__); do
     sources=$(runuser -u live -- env XDG_RUNTIME_DIR="/run/user/$uid" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
         gsettings get org.gnome.desktop.input-sources sources)
@@ -117,7 +124,10 @@ for iface in /sys/class/net/*; do
     test "$carrier" != 1
 done
 test ! -e /tmp/anduinos-live-notifications.json
-""", check=False)
+""".replace('__INPUT_SOURCES_ATTEMPTS__', str(input_sources_attempts)),
+        timeout=_serial_timeout(console, max(120, input_sources_attempts * 3 + 30)),
+        check=False,
+    )
     (evidence / 'live-notifications-session.txt').write_text(before.stdout, encoding='utf-8')
     if before.returncode:
         raise TestFailure('Offline Live notification prerequisites failed; see session evidence')
