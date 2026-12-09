@@ -1,25 +1,31 @@
 <a name="anduinos-2"></a>
 # Aiursoft AnduinOS 2
 
-[![GPL licensed](https://img.shields.io/badge/license-GPL-blue.svg)](https://github.com/AiursoftWeb/AnduinOS-2/blob/master/LICENSE)
-[![Discussions](https://img.shields.io/badge/discussions-join-blue)](https://github.com/Anduin2017/AnduinOS/discussions)
-[![Revolt Community](https://img.shields.io/badge/Revolt-Join-fd6671?style=flat-square)](https://rvlt.gg/dPwPs8e6)
+[![GPL licensed](https://img.shields.io/badge/license-GPLv3-blue.svg)](https://github.com/AiursoftWeb/AnduinOS-2/blob/master/LICENSE)
 [![Website](https://img.shields.io/website?url=https%3A%2F%2Fwww.anduinos.com%2F)](https://www.anduinos.com/)
+[![Documentation](https://img.shields.io/badge/docs-docs.anduinos.com-0d6efd)](https://docs.anduinos.com/)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2)](https://discord.gg/YGBzvmyBrR)
+[![Discussions](https://img.shields.io/badge/discussions-join-blue)](https://github.com/Anduin2017/AnduinOS/discussions)
 [![Man hours](https://manhours.aiursoft.com/r/github.com/aiursoftweb/anduinos-2.svg)](https://manhours.aiursoft.com/r/github.com/aiursoftweb/anduinos-2.html)
 
 <img align="right" width="100" height="100" src="./logo.svg" alt="AnduinOS logo">
 
-AnduinOS is an Ubuntu-based Linux distribution designed to provide a familiar
-desktop experience for people moving to Linux.
+**AnduinOS 2** is the declarative live and installation ISO build system for AnduinOS — a desktop Linux distribution built on an Ubuntu LTS base.
 
-For the previous development line, see the
-[AnduinOS 1 repository](https://github.com/Anduin2017/AnduinOS).
+Every layer of the distribution is open-source, from image assembly to Debian packaging and repository tooling. For the legacy 1.x line, see [AnduinOS 1](https://github.com/Anduin2017/AnduinOS).
 
 ## Overview
 
 ### What is AnduinOS 2?
 
-AnduinOS 2 is the live and installation ISO build system for the AnduinOS desktop distribution. This repository assembles the OS image; installable package sources are maintained separately in [AnduinOS-Packages](https://github.com/AiursoftWeb/AnduinOS-Packages).
+This repository declaratively assembles bootable `amd64` and `arm64` AnduinOS images from a minimal Ubuntu root filesystem (`debootstrap`), ordered build stages under `mods/`, signed packages published to `packages.anduinos.com`, and a Dracut Live SquashFS, verified by automated QEMU acceptance tests.
+
+| Repository / Reference | Role |
+| --- | --- |
+| **[AnduinOS-2](https://github.com/AiursoftWeb/AnduinOS-2)** *(this repository)* | Declarative ISO build pipeline, configuration (`args.sh`), and QEMU installation/desktop acceptance harness. |
+| **[AnduinOS-Packages](https://github.com/AiursoftWeb/AnduinOS-Packages)** | Modular `.aosproj` Debian package sources (native GTK4 installer, GRUB/Secure Boot signing stack, Btrfs snapshots & offline recovery, desktop tools, and system policies). |
+| **[APKG](https://github.com/AiursoftWeb/Apkg)** | Open-source Debian packaging SDK (`Aiursoft.Apkg.Sdk`), CLI, and signed APT repository server. |
+| **[Differences from Ubuntu](https://docs.anduinos.com/Differences-From-Ubuntu.html)** | Technical specification of where AnduinOS 2 intentionally departs from stock Ubuntu defaults. |
 
 ## Installation
 
@@ -133,10 +139,12 @@ Unit tests alone do not establish ISO installation or desktop acceptance. Existi
 ## Documentation
 
 <a name="documentation-and-support"></a>
-- [Documentation](https://docs.anduinos.com/)
-- [Discussions](https://github.com/Anduin2017/AnduinOS/discussions)
+- [Official Documentation](https://docs.anduinos.com/)
+- [Differences from Ubuntu](https://docs.anduinos.com/Differences-From-Ubuntu.html)
+- [APKG Packaging Guide](https://docs.anduinos.com/Apkg/Introduction.html)
+- [AnduinOS-Packages](https://github.com/AiursoftWeb/AnduinOS-Packages) & [APKG Toolchain](https://github.com/AiursoftWeb/Apkg)
 - [AnduinOS 2 bug reports and feature requests](https://github.com/AiursoftWeb/AnduinOS-2/issues)
-- [Revolt community](https://rvlt.gg/dPwPs8e6)
+- [GitHub Discussions](https://github.com/Anduin2017/AnduinOS/discussions) · [Discord](https://discord.gg/YGBzvmyBrR) · [Reddit](https://reddit.com/r/AnduinOS/)
 
 Code and documentation contributions may be submitted as pull requests to
 this repository.
