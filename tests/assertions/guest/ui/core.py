@@ -378,8 +378,78 @@ def desktop():
     return Atspi.get_desktop(0)
 
 
-def visible_nodes():
+_DEFAULT_APPLICATION_SCOPE: tuple[str, ...] | None = None
+_SCOPED_APPLICATIONS: list[tuple[str, ...] | None] = []
+
+
+def _normalize_application_scope(
+    application_name: str | tuple[str, ...] | list[str] | None,
+) -> tuple[str, ...] | None:
+    if application_name is None:
+        return None
+    if isinstance(application_name, str):
+        return (application_name,) if application_name else None
+    normalized = tuple(item for item in application_name if item)
+    return normalized or None
+
+
+def set_default_application_scope(
+    application_name: str | tuple[str, ...] | list[str] | None,
+) -> None:
+    global _DEFAULT_APPLICATION_SCOPE
+    _DEFAULT_APPLICATION_SCOPE = _normalize_application_scope(application_name)
+
+
+class _ApplicationScope:
+    def __init__(
+        self,
+        application_name: str | tuple[str, ...] | list[str] | None,
+    ) -> None:
+        self._scope = _normalize_application_scope(application_name)
+
+    def __enter__(self):
+        _SCOPED_APPLICATIONS.append(self._scope)
+        return self
+
+    def __exit__(self, _exc_type, _exc_value, _traceback):
+        _SCOPED_APPLICATIONS.pop()
+        return False
+
+
+def application_scope(
+    application_name: str | tuple[str, ...] | list[str] | None,
+) -> _ApplicationScope:
+    return _ApplicationScope(application_name)
+
+
+def desktop_visible_nodes():
     return tuple(item for item in walk(desktop()) if showing(item))
+
+
+def visible_applications_nodes(application_names: tuple[str, ...]):
+    expected = set(application_names)
+    roots = [
+        item
+        for item in children(desktop())
+        if name(item) in expected
+    ]
+    return tuple(
+        item
+        for root in roots
+        for item in walk(root)
+        if showing(item)
+    )
+
+
+def visible_nodes():
+    scope = (
+        _SCOPED_APPLICATIONS[-1]
+        if _SCOPED_APPLICATIONS
+        else _DEFAULT_APPLICATION_SCOPE
+    )
+    if scope:
+        return visible_applications_nodes(scope)
+    return desktop_visible_nodes()
 
 
 def visible_application_nodes(application_name: str):
@@ -390,17 +460,7 @@ def visible_application_nodes(application_name: str):
     prevent a contract about another application from being observed.
     """
 
-    roots = [
-        item
-        for item in children(desktop())
-        if name(item) == application_name
-    ]
-    return tuple(
-        item
-        for root in roots
-        for item in walk(root)
-        if showing(item)
-    )
+    return visible_applications_nodes((application_name,))
 
 
 def find(
@@ -953,6 +1013,22 @@ def wait_absent(key: str, timeout: float = 30) -> None:
     raise UiFailure(f"{key!r} remained visible")
 
 
+def _node_application_name(node) -> str:
+    try:
+        application = node.get_application()
+    except Exception:
+        return ""
+    return name(application) if application is not None else ""
+
+
+def _focused_node_signatures() -> tuple[tuple[str, str], ...]:
+    return tuple(
+        (role(item), name(item))
+        for item in visible_nodes()
+        if has_state(item, Atspi.StateType.FOCUSED)
+    )
+
+
 def control(key: str):
     candidates = aliases(key)
     controls = tuple(
@@ -1079,74 +1155,76 @@ def request_focused_activation(key: str, request: str, timeout: float = 120) -> 
     """
 
     target = control(key)
-    mnemonic = control_mnemonic(target)
-    if mnemonic is not None:
-        mnemonic_source, chord = mnemonic
-        owner_count = mnemonic_owner_count(chord)
-    else:
-        mnemonic_source, chord, owner_count = "", "", 0
-    if mnemonic is not None and owner_count == 1:
-        event(
-            "qmp-key",
-            request=f"{request}-mnemonic-{chord}",
-            key=chord,
-        )
-        time.sleep(0.5)
-        event(
-            "focused-activation",
-            target=key,
-            accessible_name=mnemonic_source,
-            method="localized-mnemonic",
-            mnemonic=chord,
-        )
-        return
-
-    if mnemonic is not None and owner_count > 1:
-        if not enabled(target):
-            raise UiFailure(f"Button is disabled: {key}")
-        activated = perform_named_activation(target)
-        if activated is not None:
+    app_name = _node_application_name(target)
+    with application_scope(app_name or None):
+        mnemonic = control_mnemonic(target)
+        if mnemonic is not None:
+            mnemonic_source, chord = mnemonic
+            owner_count = mnemonic_owner_count(chord)
+        else:
+            mnemonic_source, chord, owner_count = "", "", 0
+        if mnemonic is not None and owner_count == 1:
+            event(
+                "qmp-key",
+                request=f"{request}-mnemonic-{chord}",
+                key=chord,
+            )
             time.sleep(0.5)
             event(
                 "focused-activation",
                 target=key,
                 accessible_name=mnemonic_source,
-                method="atspi-action",
-                action=activated,
+                method="localized-mnemonic",
                 mnemonic=chord,
-                mnemonic_owner_count=owner_count,
             )
             return
 
-    deadline = time.monotonic() + timeout
-    for index in range(80):
-        target = control(key)
-        if not enabled(target):
-            raise UiFailure(f"Button is disabled: {key}")
-        focused = has_state(target, Atspi.StateType.FOCUSED) or any(
-            has_state(item, Atspi.StateType.FOCUSED)
-            for item in walk(target, maximum=100)
-        )
-        requested_key = "ret" if focused else "tab"
-        event(
-            "qmp-key",
-            request=f"{request}-{index}-{requested_key}",
-            key=requested_key,
-        )
-        if requested_key == "ret":
-            time.sleep(0.5)
-            event(
-                "focused-activation",
-                target=key,
-                accessible_name=name(target),
-                method="keyboard-focus",
-                tab_count=index,
+        if mnemonic is not None and owner_count > 1:
+            if not enabled(target):
+                raise UiFailure(f"Button is disabled: {key}")
+            activated = perform_named_activation(target)
+            if activated is not None:
+                time.sleep(0.5)
+                event(
+                    "focused-activation",
+                    target=key,
+                    accessible_name=mnemonic_source,
+                    method="atspi-action",
+                    action=activated,
+                    mnemonic=chord,
+                    mnemonic_owner_count=owner_count,
+                )
+                return
+
+        deadline = time.monotonic() + timeout
+        for index in range(80):
+            target = control(key)
+            if not enabled(target):
+                raise UiFailure(f"Button is disabled: {key}")
+            focused = has_state(target, Atspi.StateType.FOCUSED) or any(
+                has_state(item, Atspi.StateType.FOCUSED)
+                for item in walk(target, maximum=100)
             )
-            return
-        time.sleep(0.25)
-        if time.monotonic() >= deadline:
-            break
-    raise UiFailure(f"Button did not receive keyboard focus: {key!r}")
+            requested_key = "ret" if focused else "tab"
+            event(
+                "qmp-key",
+                request=f"{request}-{index}-{requested_key}",
+                key=requested_key,
+            )
+            if requested_key == "ret":
+                time.sleep(0.5)
+                event(
+                    "focused-activation",
+                    target=key,
+                    accessible_name=name(target),
+                    method="keyboard-focus",
+                    tab_count=index,
+                )
+                return
+            time.sleep(0.25)
+            if time.monotonic() >= deadline:
+                break
+        raise UiFailure(f"Button did not receive keyboard focus: {key!r}")
 
 
 def request_dialog_focused_activation(
@@ -1555,125 +1633,141 @@ def set_toggle(key: str, active: bool) -> None:
         event("set-toggle", target=key, active=active, method="already-set")
         return
 
-    def reached(timeout: float) -> bool:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if checked(control(key)) == active:
-                return True
-            time.sleep(0.1)
-        return False
+    app_name = _node_application_name(target)
+    with application_scope(app_name or None):
+        def reached(timeout: float) -> bool:
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                if checked(control(key)) == active:
+                    return True
+                time.sleep(0.1)
+            return False
 
-    actions = []
-    try:
-        actions = [action_name(target, index) for index in range(action_count(target))]
-    except Exception:
-        pass
-    acted = perform_action(target, 0)
-    if reached(2.0):
-        event("set-toggle", target=key, active=active, method="action")
-        return
+        actions = []
+        try:
+            actions = [action_name(target, index) for index in range(action_count(target))]
+        except Exception:
+            pass
+        acted = perform_action(target, 0)
+        if acted and reached(2.0):
+            event("set-toggle", target=key, active=active, method="action")
+            return
 
-    # Some GTK4 CheckButtons expose the Action interface but reject its
-    # advertised index. Focus the same accessible checkbox and synthesize a
-    # real Space keysym through AT-SPI; no screen coordinate is involved.
-    target = control(key)
-    try:
-        focused = bool(target.grab_focus())
-    except Exception:
-        focused = False
-    keysym_sent = False
-    if focused:
-        keysym_sent = bool(
-            Atspi.generate_keyboard_event(0x20, None, Atspi.KeySynthType.SYM)
-        )
-    if reached(2.0):
-        event("set-toggle", target=key, active=active, method="space-keysym")
-        return
-
-    # If GTK exposes neither Action nor Component focus, walk the real
-    # keyboard focus chain.  The number of Tab presses is deliberately not
-    # assumed: AT-SPI confirms that this exact semantic checkbox is focused
-    # before Space is emitted.
-    tab_sent = 0
-    tab_space_sent = False
-    for _ in range(30):
+        # Some GTK4 CheckButtons expose the Action interface but reject its
+        # advertised index. Focus the same accessible checkbox and synthesize a
+        # real Space keysym through AT-SPI; no screen coordinate is involved.
         target = control(key)
-        target_focused = has_state(target, Atspi.StateType.FOCUSED) or any(
-            has_state(item, Atspi.StateType.FOCUSED)
-            for item in walk(target, maximum=100)
-        )
-        if target_focused:
-            tab_space_sent = bool(
+        try:
+            focused = bool(target.grab_focus())
+        except Exception:
+            focused = False
+        keysym_sent = False
+        if focused:
+            keysym_sent = bool(
+                Atspi.generate_keyboard_event(0x20, None, Atspi.KeySynthType.SYM)
+            )
+        if keysym_sent and reached(2.0):
+            event("set-toggle", target=key, active=active, method="space-keysym")
+            return
+
+        # If GTK exposes neither Action nor Component focus, walk the real
+        # keyboard focus chain.  The number of Tab presses is deliberately not
+        # assumed: AT-SPI confirms that this exact semantic checkbox is focused
+        # before Space is emitted.  Abort early if synthetic AT-SPI Tab makes
+        # no focus progress at all (for example on Wayland).
+        tab_sent = 0
+        tab_space_sent = False
+        last_focus = None
+        unchanged_tabs = 0
+        for _ in range(30):
+            target = control(key)
+            target_focused = has_state(target, Atspi.StateType.FOCUSED) or any(
+                has_state(item, Atspi.StateType.FOCUSED)
+                for item in walk(target, maximum=100)
+            )
+            if target_focused:
+                tab_space_sent = bool(
+                    Atspi.generate_keyboard_event(
+                        0x20, None, Atspi.KeySynthType.SYM
+                    )
+                )
+                break
+            before_focus = _focused_node_signatures()
+            if not Atspi.generate_keyboard_event(
+                0xFF09, None, Atspi.KeySynthType.SYM
+            ):
+                break
+            tab_sent += 1
+            time.sleep(0.1)
+            after_focus = _focused_node_signatures()
+            if after_focus == before_focus and (
+                last_focus is None or after_focus == last_focus
+            ):
+                unchanged_tabs += 1
+                if unchanged_tabs >= 2:
+                    break
+            else:
+                unchanged_tabs = 0
+            last_focus = after_focus
+        if tab_space_sent and reached(2.0):
+            event(
+                "set-toggle",
+                target=key,
+                active=active,
+                method="tab-focus-space",
+                tab_count=tab_sent,
+            )
+            return
+
+        # The legacy AT-SPI backend interprets PRESSRELEASE as an evdev keycode;
+        # 65 is Space in the XKB keycode set used by the Live GNOME session.
+        keycode_sent = False
+        target = control(key)
+        try:
+            focused = bool(target.grab_focus())
+        except Exception:
+            focused = False
+        if focused:
+            keycode_sent = bool(
                 Atspi.generate_keyboard_event(
-                    0x20, None, Atspi.KeySynthType.SYM
+                    65, None, Atspi.KeySynthType.PRESSRELEASE
                 )
             )
-            break
-        if not Atspi.generate_keyboard_event(
-            0xFF09, None, Atspi.KeySynthType.SYM
-        ):
-            break
-        tab_sent += 1
-        time.sleep(0.1)
-    if reached(2.0):
-        event(
-            "set-toggle",
-            target=key,
-            active=active,
-            method="tab-focus-space",
-            tab_count=tab_sent,
-        )
-        return
+        if keycode_sent and reached(2.0):
+            event("set-toggle", target=key, active=active, method="space-keycode")
+            return
 
-    # The legacy AT-SPI backend interprets PRESSRELEASE as an evdev keycode;
-    # 65 is Space in the XKB keycode set used by the Live GNOME session.
-    keycode_sent = False
-    target = control(key)
-    try:
-        focused = bool(target.grab_focus())
-    except Exception:
-        focused = False
-    if focused:
-        keycode_sent = bool(
-            Atspi.generate_keyboard_event(
-                65, None, Atspi.KeySynthType.PRESSRELEASE
+        # Wayland may reject in-guest synthetic keyboard events entirely. Ask the
+        # host harness for one QMP key at a time, but keep semantic control here:
+        # Space is requested only after AT-SPI observes this exact checkbox as the
+        # focused object. The host never assumes a coordinate or Tab count.
+        qmp_requests = 0
+        for index in range(40):
+            target = control(key)
+            target_focused = has_state(target, Atspi.StateType.FOCUSED) or any(
+                has_state(item, Atspi.StateType.FOCUSED)
+                for item in walk(target, maximum=100)
             )
+            requested_key = "spc" if target_focused else "tab"
+            event(
+                "qmp-key",
+                request=f"{key}-{index}-{requested_key}",
+                key=requested_key,
+            )
+            qmp_requests += 1
+            if requested_key == "spc":
+                if reached(5.0):
+                    event("set-toggle", target=key, active=active, method="qmp-space")
+                    return
+            else:
+                time.sleep(0.35)
+        raise UiFailure(
+            f"Toggle did not reach requested state: {key}={active}; "
+            f"role={role(target)!r}, actions={actions!r}, acted={acted}, "
+            f"focused={focused}, keysym_sent={keysym_sent}, "
+            f"tab_sent={tab_sent}, tab_space_sent={tab_space_sent}, "
+            f"keycode_sent={keycode_sent}, qmp_requests={qmp_requests}"
         )
-    if reached(2.0):
-        event("set-toggle", target=key, active=active, method="space-keycode")
-        return
-
-    # Wayland may reject in-guest synthetic keyboard events entirely. Ask the
-    # host harness for one QMP key at a time, but keep semantic control here:
-    # Space is requested only after AT-SPI observes this exact checkbox as the
-    # focused object. The host never assumes a coordinate or Tab count.
-    qmp_requests = 0
-    for index in range(40):
-        target = control(key)
-        target_focused = has_state(target, Atspi.StateType.FOCUSED) or any(
-            has_state(item, Atspi.StateType.FOCUSED)
-            for item in walk(target, maximum=100)
-        )
-        requested_key = "spc" if target_focused else "tab"
-        event(
-            "qmp-key",
-            request=f"{key}-{index}-{requested_key}",
-            key=requested_key,
-        )
-        qmp_requests += 1
-        if requested_key == "spc":
-            if reached(2.0):
-                event("set-toggle", target=key, active=active, method="qmp-space")
-                return
-        else:
-            time.sleep(0.35)
-    raise UiFailure(
-        f"Toggle did not reach requested state: {key}={active}; "
-        f"role={role(target)!r}, actions={actions!r}, acted={acted}, "
-        f"focused={focused}, keysym_sent={keysym_sent}, "
-        f"tab_sent={tab_sent}, tab_space_sent={tab_space_sent}, "
-        f"keycode_sent={keycode_sent}, qmp_requests={qmp_requests}"
-    )
 
 
 def set_radio(key: str) -> None:
@@ -1685,6 +1779,13 @@ def set_radio(key: str) -> None:
     if checked(target):
         event("set-radio", target=key, method="already-set")
         return
+
+    app_name = _node_application_name(target)
+    with application_scope(app_name or None):
+        _set_radio_scoped(key, target)
+
+
+def _set_radio_scoped(key: str, target) -> None:
 
     # GTK exposes the localized mnemonic in the accessible radio label (for
     # example ``现在设置密码(O)``).  Activating that mnemonic is both semantic

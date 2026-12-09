@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import signal
@@ -139,7 +140,11 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         self.assertEqual("main.py", captured["application_name"])
 
     def test_launch_installer_waits_for_autostart_process_without_spawning_duplicate(self):
-        ns = _load_ui_functions("assertions/guest/ui/installer.py", "launch_installer")
+        ns = _load_ui_functions(
+            "assertions/guest/ui/installer.py",
+            "launch_installer",
+            "_kill_mismatched_installer_processes",
+        )
         clock = [0.0]
         welcome_node = SimpleNamespace(
             get_application=lambda: SimpleNamespace(pid=4321)
@@ -151,8 +156,12 @@ class Arm64TcgResilienceTests(unittest.TestCase):
             return welcome_node if optional_calls[0] >= 3 else None
 
         popen = Mock()
+        set_scope = Mock()
         ns.update(
             {
+                "INSTALLER_AT_SPI_APPLICATIONS": ("main.py", "anduinos-installer-beta"),
+                "application_scope": lambda *_a: contextlib.nullcontext(),
+                "set_default_application_scope": set_scope,
                 "wait_application": lambda *_a, **_kw: "gnome-shell",
                 "event": Mock(),
                 "find_optional": find_optional,
@@ -178,7 +187,11 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         popen.assert_not_called()
 
     def test_launch_installer_kills_mismatched_autostart_process_for_pro_mode(self):
-        ns = _load_ui_functions("assertions/guest/ui/installer.py", "launch_installer")
+        ns = _load_ui_functions(
+            "assertions/guest/ui/installer.py",
+            "launch_installer",
+            "_kill_mismatched_installer_processes",
+        )
         clock = [0.0]
         killed: list[tuple[int, int]] = []
         proc_calls = [0]
@@ -187,14 +200,20 @@ class Arm64TcgResilienceTests(unittest.TestCase):
             proc_calls[0] += 1
             if proc_calls[0] == 1:
                 return [(4321, [b"/usr/bin/python3", b"/usr/lib/anduinos-installer-beta/main.py"])]
+            if proc_calls[0] == 4:
+                return [(4322, [b"/usr/bin/python3", b"/usr/lib/anduinos-installer-beta/main.py"])]
             return []
 
         welcome_node = SimpleNamespace(
             get_application=lambda: SimpleNamespace(pid=5678)
         )
         popen = Mock(return_value="spawned")
+        set_scope = Mock()
         ns.update(
             {
+                "INSTALLER_AT_SPI_APPLICATIONS": ("main.py", "anduinos-installer-beta"),
+                "application_scope": lambda *_a: contextlib.nullcontext(),
+                "set_default_application_scope": set_scope,
                 "wait_application": lambda *_a, **_kw: "gnome-shell",
                 "event": Mock(),
                 "find_optional": lambda *_a, **_kw: None,
@@ -219,7 +238,8 @@ class Arm64TcgResilienceTests(unittest.TestCase):
             result = ns["launch_installer"](bypass_payment=True)
 
         self.assertEqual("spawned", result)
-        self.assertEqual([(4321, signal.SIGTERM)], killed)
+        self.assertEqual([(4321, signal.SIGTERM), (4322, signal.SIGTERM)], killed)
+        set_scope.assert_called_once_with("main.py")
         popen.assert_called_once()
         self.assertEqual(
             ["anduinos-installer-beta", "--bypass-payment"],
@@ -595,3 +615,100 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         self.assertIn("for _ in $(seq 1 600); do", script)
         self.assertIn("systemctl --no-pager --full status graphical.target gdm.service", script)
         self.assertGreaterEqual(console.run.call_args_list[0].kwargs["timeout"], 720)
+
+    def test_application_scope_limits_visible_nodes_and_save_log_restores_desktop(self):
+        core_source = ROOT / "assertions/guest/ui/core.py"
+        core_tree = ast.parse(core_source.read_text(encoding="utf-8"))
+        selected = [
+            node
+            for node in core_tree.body
+            if (isinstance(node, ast.ClassDef) and node.name == "_ApplicationScope")
+            or (
+                isinstance(node, ast.FunctionDef)
+                and node.name in {
+                    "_normalize_application_scope",
+                    "set_default_application_scope",
+                    "application_scope",
+                    "visible_nodes",
+                }
+            )
+        ]
+        ns: dict[str, object] = {
+            "_DEFAULT_APPLICATION_SCOPE": None,
+            "_SCOPED_APPLICATIONS": [],
+            "desktop_visible_nodes": Mock(return_value=("shell-node",)),
+            "visible_applications_nodes": Mock(return_value=("installer-node",)),
+        }
+        exec(compile(ast.Module(body=selected, type_ignores=[]), str(core_source), "exec"), ns)
+        ns["set_default_application_scope"]("main.py")
+        self.assertEqual(("installer-node",), ns["visible_nodes"]())
+        with ns["application_scope"](None):
+            self.assertEqual(("shell-node",), ns["visible_nodes"]())
+        self.assertEqual(("installer-node",), ns["visible_nodes"]())
+
+        save_source = (ROOT / "assertions/guest/ui/installer.py").read_text(encoding="utf-8")
+        save_fn = save_source.split("def save_installer_log", 1)[1].split("def _save_installer_log_desktop", 1)[0]
+        self.assertIn("with application_scope(None):", save_fn)
+
+    def test_set_toggle_aborts_useless_atspi_tab_loop_and_scopes_to_app(self):
+        ns = _load_ui_functions("assertions/guest/ui/core.py", "set_toggle")
+        clock = [0.0]
+        state = {"checked": False, "focused": False, "control_calls": 0}
+        app_obj = SimpleNamespace(app_name="main.py")
+        target_obj = SimpleNamespace(get_application=lambda: app_obj)
+        scopes: list[object] = []
+        events: list[tuple[str, dict[str, object]]] = []
+        synth_calls: list[int] = []
+
+        def fake_control(_key):
+            state["control_calls"] += 1
+            return target_obj
+
+        def fake_event(kind, **kw):
+            events.append((kind, kw))
+            if kind == "qmp-key":
+                if kw["key"] == "tab":
+                    state["focused"] = True
+                elif kw["key"] == "spc":
+                    state["checked"] = True
+
+        @contextlib.contextmanager
+        def fake_scope(value):
+            scopes.append(value)
+            yield
+
+        ns.update(
+            {
+                "control": fake_control,
+                "enabled": lambda _n: True,
+                "checked": lambda _n: state["checked"],
+                "event": fake_event,
+                "_node_application_name": lambda _n: "main.py",
+                "application_scope": fake_scope,
+                "time": SimpleNamespace(
+                    monotonic=lambda: clock[0],
+                    sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                ),
+                "action_name": Mock(),
+                "action_count": lambda _n: 0,
+                "perform_action": lambda _n, _i: False,
+                "Atspi": SimpleNamespace(
+                    KeySynthType=SimpleNamespace(SYM=0, PRESSRELEASE=1),
+                    StateType=SimpleNamespace(FOCUSED=1),
+                    generate_keyboard_event=lambda code, *_a: synth_calls.append(code) or True,
+                ),
+                "has_state": lambda _n, _s: state["focused"],
+                "walk": lambda n, **_kw: [n],
+                "_focused_node_signatures": lambda: (),
+                "role": lambda _n: "check box",
+                "UiFailure": RuntimeError,
+            }
+        )
+
+        ns["set_toggle"]("drivers", True)
+        self.assertEqual(["main.py"], scopes)
+        # Only 2 synthetic Tab probes before falling back to QMP (instead of 30).
+        self.assertEqual([0xFF09, 0xFF09], synth_calls)
+        self.assertEqual("qmp-space", events[-1][1]["method"])
+        # Skipped useless 2s waits when action/grab_focus failed.
+        self.assertLess(clock[0], 1.0)

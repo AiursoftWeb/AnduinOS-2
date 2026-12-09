@@ -456,65 +456,82 @@ def _installer_processes() -> list[tuple[int, list[bytes]]]:
     return processes
 
 
+INSTALLER_AT_SPI_APPLICATIONS = (
+    "main.py",
+    "anduinos-installer-beta",
+    "com.anduinos.InstallerBeta",
+    "com.anduinos.InstallerBeta.ProTest",
+)
+
+
+def _kill_mismatched_installer_processes() -> None:
+    mismatched = [
+        pid
+        for pid, args in _installer_processes()
+        if b"--bypass-payment" not in args
+    ]
+    for pid in mismatched:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    if mismatched:
+        deadline = time.monotonic() + 15
+        remaining = set(mismatched)
+        while remaining:
+            alive = {pid for pid, _ in _installer_processes()}
+            remaining &= alive
+            if not remaining:
+                break
+            if time.monotonic() >= deadline:
+                raise UiFailure("Existing installer process did not close")
+            time.sleep(0.25)
+
+
 def launch_installer(bypass_payment: bool = False) -> subprocess.Popen | None:
     shell = wait_application(("gnome-shell", "GNOME Shell"))
     event("desktop", application=shell)
     process = None
-    welcome = find_optional("welcome", 2)
-    if welcome is not None and bypass_payment:
-        pid = welcome.get_application().get_process_id()
-        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        if b"--bypass-payment" not in command:
-            if not any(b"anduinos-installer-beta" in arg for arg in command):
-                raise UiFailure("Welcome window is not the expected installer")
-            os.kill(pid, signal.SIGTERM)
-            deadline = time.monotonic() + 15
-            while find_optional("welcome", 0.25) is not None:
-                if time.monotonic() >= deadline:
-                    raise UiFailure("Existing installer did not close")
-            welcome = None
-    if bypass_payment:
-        mismatched = [
-            pid
-            for pid, args in _installer_processes()
-            if b"--bypass-payment" not in args
-        ]
-        for pid in mismatched:
-            try:
+    with application_scope(INSTALLER_AT_SPI_APPLICATIONS):
+        welcome = find_optional("welcome", 2)
+        if welcome is not None and bypass_payment:
+            pid = welcome.get_application().get_process_id()
+            command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            if b"--bypass-payment" not in command:
+                if not any(b"anduinos-installer-beta" in arg for arg in command):
+                    raise UiFailure("Welcome window is not the expected installer")
                 os.kill(pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        if mismatched:
-            deadline = time.monotonic() + 15
-            remaining = set(mismatched)
-            while remaining:
-                alive = {pid for pid, _ in _installer_processes()}
-                remaining &= alive
-                if not remaining:
+                deadline = time.monotonic() + 15
+                while find_optional("welcome", 0.25) is not None:
+                    if time.monotonic() >= deadline:
+                        raise UiFailure("Existing installer did not close")
+                welcome = None
+        if bypass_payment:
+            _kill_mismatched_installer_processes()
+        if welcome is None and _installer_processes():
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                welcome = find_optional("welcome", 0.5)
+                if welcome is not None:
                     break
-                if time.monotonic() >= deadline:
-                    raise UiFailure("Existing installer process did not close")
+                if not _installer_processes():
+                    break
                 time.sleep(0.25)
-    if welcome is None and _installer_processes():
-        deadline = time.monotonic() + 180
-        while time.monotonic() < deadline:
-            welcome = find_optional("welcome", 0.5)
-            if welcome is not None:
-                break
-            if not _installer_processes():
-                break
-            time.sleep(0.25)
-    if welcome is None:
-        process = subprocess.Popen(
-            ["anduinos-installer-beta"] + (["--bypass-payment"] if bypass_payment else []),
-            stdin=subprocess.DEVNULL,
-            stdout=open("/tmp/anduinos-installer-ui.stdout", "wb"),
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        welcome = find("welcome", timeout=180)
+        if welcome is None:
+            process = subprocess.Popen(
+                ["anduinos-installer-beta"] + (["--bypass-payment"] if bypass_payment else []),
+                stdin=subprocess.DEVNULL,
+                stdout=open("/tmp/anduinos-installer-ui.stdout", "wb"),
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            welcome = find("welcome", timeout=180)
+        if bypass_payment:
+            _kill_mismatched_installer_processes()
     application = welcome.get_application()
-    event("installer", application=name(application) or "unnamed", window=name(welcome))
+    app_name = name(application) or ""
+    set_default_application_scope(app_name or INSTALLER_AT_SPI_APPLICATIONS)
+    event("installer", application=app_name or "unnamed", window=name(welcome))
     return process
 
 
@@ -564,6 +581,11 @@ def show_installer_output() -> None:
 def save_installer_log(destination: Path, evidence: Path) -> None:
     """Use the actual save chooser; older installers save without a dialog."""
     click("save_log")
+    with application_scope(None):
+        _save_installer_log_desktop(destination, evidence)
+
+
+def _save_installer_log_desktop(destination: Path, evidence: Path) -> None:
     deadline = time.monotonic() + 120
     chooser = None
     while time.monotonic() < deadline:
