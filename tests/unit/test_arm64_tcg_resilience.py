@@ -276,6 +276,22 @@ class Arm64TcgResilienceTests(unittest.TestCase):
                 ):
                     raise TestFailure("installer failure")
 
+    def test_idle_inhibitor_uses_extended_gdbus_and_serial_timeouts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            console = Mock()
+            console.run.side_effect = [
+                CommandResult("inhibitor active\n", 0),
+                CommandResult("", 0),
+            ]
+            with _inhibit_desktop_idle(
+                console, "live", artifacts, artifact_prefix="live-"
+            ):
+                pass
+            acquire_call = console.run.call_args_list[0]
+            self.assertGreaterEqual(acquire_call.kwargs["timeout"], 120)
+            self.assertIn("--timeout=60", acquire_call.args[0])
+
     def test_run_installer_driver_inhibits_live_desktop_idle(self):
         source = (ROOT / "business/install/phases.py").read_text(encoding="utf-8")
         driver = source.split("def _run_installer_driver", 1)[1].split("def ", 1)[0]
@@ -712,3 +728,161 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         self.assertEqual("qmp-space", events[-1][1]["method"])
         # Skipped useless 2s waits when action/grab_focus failed.
         self.assertLess(clock[0], 1.0)
+
+
+    def test_click_exact_name_waits_without_tab_when_target_not_yet_listed(self):
+        ns = _load_ui_functions("assertions/guest/ui/core.py", "click_exact_name")
+        clock = [0.0]
+        target = SimpleNamespace(label="AnduinOS-Acceptance-WiFi")
+        calls = [0]
+        events: list[tuple[str, dict[str, object]]] = []
+
+        def fake_visible_app(_app):
+            calls[0] += 1
+            return () if calls[0] <= 2 else (target,)
+
+        ns.update(
+            {
+                "time": SimpleNamespace(
+                    monotonic=lambda: clock[0],
+                    sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                ),
+                "visible_application_nodes": fake_visible_app,
+                "visible_nodes": Mock(side_effect=AssertionError("unexpected")),
+                "name": lambda item: item.label,
+                "role": lambda _item: "list item",
+                "focus_within": lambda item: item is target,
+                "event": lambda kind, **kw: events.append((kind, kw)),
+                "UiFailure": RuntimeError,
+            }
+        )
+
+        ns["click_exact_name"](
+            "AnduinOS-Acceptance-WiFi",
+            timeout=10,
+            application_name="main.py",
+        )
+        tab_events = [e for e in events if e[0] == "qmp-key" and e[1].get("key") == "tab"]
+        self.assertEqual([], tab_events)
+        self.assertEqual("activate-exact", events[-1][0])
+
+    def test_connect_wifi_from_installer_refreshes_when_ssid_missing(self):
+        ns = _load_ui_functions(
+            "assertions/guest/ui/installer.py", "connect_wifi_from_installer"
+        )
+        clock = [0.0]
+        app_node = SimpleNamespace(app_name="main.py")
+        network_node = SimpleNamespace(get_application=lambda: app_node)
+        refresh_btn = SimpleNamespace(tag="refresh")
+        wifi_row = SimpleNamespace(get_parent=lambda: None)
+        connected_leaf = SimpleNamespace()
+        refresh_clicks = []
+        scan_count = [0]
+        nmcli_calls = iter(
+            [
+                SimpleNamespace(stdout="uuid-1:802-11-wireless:wlan0\n"),
+                SimpleNamespace(stdout="100 (connected)\n"),
+                SimpleNamespace(stdout="\tSSID: AnduinOS-Acceptance-WiFi\n"),
+            ]
+        )
+
+        def fake_visible_app(_app):
+            scan_count[0] += 1
+            return (wifi_row,) if refresh_clicks else ()
+
+        ns.update(
+            {
+                "UiFailure": RuntimeError,
+                "find": lambda key, **_kw: network_node,
+                "visible_application_nodes": fake_visible_app,
+                "visible_nodes": lambda: [wifi_row],
+                "walk": lambda _n, **_kw: [connected_leaf],
+                "name": lambda item: (
+                    item.app_name
+                    if item is app_node
+                    else ("Connected" if item is connected_leaf else "AnduinOS-Acceptance-WiFi")
+                ),
+                "find_optional": lambda key, *_a: refresh_btn if key == "refresh_wifi" else None,
+                "enabled": lambda node: node is refresh_btn,
+                "perform_named_activation": lambda node: refresh_clicks.append(node) or "click",
+                "click_exact_name": Mock(),
+                "request_wifi_secret": Mock(),
+                "click": Mock(),
+                "time": SimpleNamespace(
+                    monotonic=lambda: clock[0],
+                    sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                ),
+                "subprocess": SimpleNamespace(
+                    run=lambda *_a, **_kw: next(nmcli_calls),
+                    PIPE=object(),
+                    DEVNULL=object(),
+                ),
+                "re": __import__("re"),
+                "aliases": lambda _k: ("Connected",),
+                "event": Mock(),
+                "dump_accessibility": Mock(),
+                "Path": Path,
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            ns["connect_wifi_from_installer"](
+                {"wifi_ssid": "AnduinOS-Acceptance-WiFi", "wifi_password_length": 12},
+                Path(directory),
+            )
+        self.assertEqual([refresh_btn], refresh_clicks)
+        ns["click_exact_name"].assert_called_once()
+
+    def test_assert_step_completed_retries_after_modal_dismissal(self):
+        ns = _load_ui_functions(
+            "assertions/guest/ui/installer.py", "assert_step_completed"
+        )
+        clock = [0.0]
+        calls = [0]
+        check_node = SimpleNamespace(text="✓")
+        step_node = SimpleNamespace(text="Install hardware drivers")
+        events: list[tuple[str, dict[str, object]]] = []
+
+        def fake_visible_nodes():
+            calls[0] += 1
+            if calls[0] <= 2:
+                return ()
+            return (check_node, step_node)
+
+        ns.update(
+            {
+                "time": SimpleNamespace(
+                    monotonic=lambda: clock[0],
+                    sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                ),
+                "visible_nodes": fake_visible_nodes,
+                "name": lambda item: item.text,
+                "matches": lambda item, cands: item.text in cands,
+                "aliases": lambda _k: ("Install hardware drivers",),
+                "event": lambda kind, **kw: events.append((kind, kw)),
+                "UiFailure": RuntimeError,
+            }
+        )
+
+        ns["assert_step_completed"]("driver_step", timeout=5.0)
+        self.assertEqual(3, calls[0])
+        self.assertEqual([("step-complete", {"step": "driver_step"})], events)
+
+    def test_desktop_command_uses_extended_gdbus_timeout(self):
+        from business.install.guest import _desktop_command
+
+        cmd = _desktop_command("live", ("echo", "ok"))
+        self.assertIn("gdbus call --session --timeout=60 --dest org.a11y.Bus", cmd)
+
+
+    def test_snapshots_manager_scales_serial_timeout_under_tcg(self):
+        source = (ROOT / "business/install/access.py").read_text(encoding="utf-8")
+        body = source.split("def _exercise_snapshots_manager", 1)[1]
+        self.assertIn('720 if vm.config.acceleration != "kvm" else 360', body)
+
+
+    def test_fallback_boot_assertion_waits_for_local_fs_and_esp_mount(self):
+        source = (ROOT / "business/install/boot.py").read_text(encoding="utf-8")
+        body = source.split("def _assert_fallback_boot", 1)[1].split("def ", 1)[0]
+        self.assertIn("local-fs.target", body)
+        self.assertIn("findmnt -no SOURCE /boot/efi", body)

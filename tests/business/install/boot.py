@@ -159,6 +159,12 @@ PY
     ) -> None:
         assert vm.serial is not None
         script = r"""
+for _ in $(seq 1 90); do
+    if systemctl is-active --quiet local-fs.target && findmnt -no SOURCE /boot/efi >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
 python3 - <<'PY'
 import json, re, subprocess
 def command(*args):

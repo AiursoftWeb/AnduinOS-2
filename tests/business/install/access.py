@@ -185,7 +185,8 @@ class AccessChecks:
                 f"{remote_root}/evidence",
             ),
         )
-        result = vm.serial.run(command, timeout=360, check=False)
+        snap_timeout = 720 if vm.config.acceleration != "kvm" else 360
+        result = vm.serial.run(command, timeout=snap_timeout, check=False)
         with (artifacts / "atspi-events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(result.stdout + "\n")
         _retrieve_tree(

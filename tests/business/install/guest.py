@@ -55,7 +55,7 @@ get_atspi_address() {{
     runuser -u "$user" -- env -u AT_SPI_BUS_ADDRESS \
         HOME="$home" XDG_RUNTIME_DIR="$runtime" \
         DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
-        gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
+        gdbus call --session --timeout=60 --dest org.a11y.Bus --object-path /org/a11y/bus \
         --method org.a11y.Bus.GetAddress \
         | sed -n "s/^('\\(.*\\)',)$/\\1/p"
 }}
@@ -141,7 +141,7 @@ while :; do
 done
 printf '%s\\n' "$inhibitors"
 systemctl --user is-active {unit}
-active=$(gdbus call --session --dest org.gnome.ScreenSaver \\
+active=$(gdbus call --session --timeout=60 --dest org.gnome.ScreenSaver \\
     --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.GetActive)
 printf 'ScreenSaver.GetActive=%s\\n' "$active"
 test "$active" = '(false,)'
@@ -164,7 +164,7 @@ printf '%s\\n' "$inhibitors"
     try:
         result = console.run(
             _desktop_command(user, ("bash", "-c", acquire)),
-            timeout=45, check=False,
+            timeout=120, check=False,
         )
         (artifacts / f"{artifact_prefix}desktop-idle-inhibitor-acquire.txt").write_text(
             result.stdout

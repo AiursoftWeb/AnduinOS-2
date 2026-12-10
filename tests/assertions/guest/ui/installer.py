@@ -98,10 +98,32 @@ def connect_wifi_from_installer(config: dict[str, object], evidence: Path) -> No
         raise UiFailure("Wi-Fi scenario has no valid SSID")
     application = find("network", timeout=30).get_application()
     application_name = name(application) if application is not None else ""
+    app_scope = application_name or None
+    scan_deadline = time.monotonic() + 60
+    last_refresh = time.monotonic()
+    while time.monotonic() < scan_deadline:
+        node_reader = globals().get("visible_application_nodes")
+        nodes = (
+            node_reader(app_scope)
+            if app_scope and node_reader is not None
+            else visible_nodes()
+        )
+        if any(name(item) == ssid for item in nodes):
+            break
+        if time.monotonic() - last_refresh >= 15:
+            refresh_btn = globals().get("find_optional", lambda *_a, **_k: None)(
+                "refresh_wifi", 0.25
+            )
+            if refresh_btn is not None and globals().get("enabled", lambda _n: False)(
+                refresh_btn
+            ):
+                globals().get("perform_named_activation", lambda _n: None)(refresh_btn)
+                last_refresh = time.monotonic()
+        time.sleep(0.5)
     click_exact_name(
         ssid,
         timeout=180,
-        application_name=application_name or None,
+        application_name=app_scope,
     )
     password_length = config.get("wifi_password_length")
     if isinstance(password_length, bool) or not isinstance(password_length, int):
@@ -206,17 +228,28 @@ def connect_wifi_from_installer(config: dict[str, object], evidence: Path) -> No
     )
 
 
-def assert_step_completed(key: str) -> None:
-    nodes = [item for item in visible_nodes() if name(item)]
-    for index, item in enumerate(nodes):
-        if not matches(item, aliases(key)):
-            continue
-        previous = name(nodes[index - 1]) if index else ""
-        if previous != "✓":
-            raise UiFailure(f"Installer step did not complete: {key} ({previous!r})")
-        event("step-complete", step=key)
-        return
-    raise UiFailure(f"Installer completion page is missing step: {key}")
+def assert_step_completed(key: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    last_previous: str | None = None
+    while True:
+        nodes = [item for item in visible_nodes() if name(item)]
+        found = False
+        for index, item in enumerate(nodes):
+            if not matches(item, aliases(key)):
+                continue
+            found = True
+            previous = name(nodes[index - 1]) if index else ""
+            if previous == "✓":
+                event("step-complete", step=key)
+                return
+            last_previous = previous
+        if time.monotonic() >= deadline:
+            if found:
+                raise UiFailure(
+                    f"Installer step did not complete: {key} ({last_previous!r})"
+                )
+            raise UiFailure(f"Installer completion page is missing step: {key}")
+        time.sleep(0.25)
 
 
 def wait_step_started(key: str, timeout: float = 60) -> None:
@@ -574,7 +607,7 @@ def choose_chinese() -> None:
 def show_installer_output() -> None:
     """Open output once, through either the old tab or the new toggle."""
     if find_optional("copy_log", 0.25) is None:
-        click("output_tab")
+        click("output_tab", timeout=90)
     find("copy_log", timeout=60)
 
 

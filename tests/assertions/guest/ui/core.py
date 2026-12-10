@@ -164,6 +164,7 @@ ALIASES = {
     "connect": ("Connect", "连接"),
     "connected": ("Connected", "已连接"),
     "use_wps": ("Use WPS", "使用 WPS"),
+    "refresh_wifi": ("Refresh Wi-Fi networks", "刷新 Wi-Fi 网络"),
     "rime": ("AnduinOS Rime",),
     "updates": (
         "Download and install system updates during installation",
@@ -670,6 +671,9 @@ def click_exact_name(
                 )
                 time.sleep(0.35)
                 return
+        if not candidates:
+            time.sleep(0.5)
+            continue
         if input_count >= 80:
             break
         event(
