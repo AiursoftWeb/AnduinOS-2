@@ -886,3 +886,9 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         body = source.split("def _assert_fallback_boot", 1)[1].split("def ", 1)[0]
         self.assertIn("local-fs.target", body)
         self.assertIn("findmnt -no SOURCE /boot/efi", body)
+
+
+    def test_installer_completion_allows_extended_atspi_settle_after_output_toggle(self):
+        source = (ROOT / "assertions/guest/ui/installer.py").read_text(encoding="utf-8")
+        body = source.split("def install(", 1)[1].split("\ndef ", 1)[0]
+        self.assertIn("find(\"complete\", timeout=120)", body)
