@@ -32,7 +32,7 @@ from assertions.journal import (
     render_guest_collection_script,
     render_verdict,
 )
-from framework.qemu import QemuVm
+from framework.qemu import QemuVm, is_kvm_vm, scale_for_acceleration
 from business.install import (
     RunnerOptions,
     _authenticate_gdm_account,
@@ -112,6 +112,60 @@ _SOFTWARE_SEARCH_DRIVER_MODES = frozenset(
         "public-wechat-install",
     }
 )
+
+
+def _launch_looking_glass_module(
+    vm: QemuVm,
+    *,
+    framework_root: Path,
+    username: str,
+    artifacts: Path,
+    module_path: str,
+    evidence_name: str,
+    label: str,
+) -> None:
+    """Upload the prompt probe, open Looking Glass, and import a Shell module."""
+
+    from assertions.notifications import PROMPT_PROBE, _wait_shell_prompt
+
+    assert vm.serial is not None and vm.qmp is not None
+    console, qmp = vm.serial, vm.qmp
+    console.upload(framework_root / "fixtures/shell_prompt.py", PROMPT_PROBE, 0o644)
+    dialog_timeout = scale_for_acceleration(vm, kvm=5, non_kvm=30)
+    for _ in range(3):
+        qmp.send_key("esc")
+        qmp.send_key("alt-f2", hold_ms=150)
+        if _wait_shell_prompt(
+            console,
+            artifacts,
+            "run-dialog",
+            timeout=dialog_timeout,
+            check=False,
+            user=username,
+            evidence_name=evidence_name,
+        ):
+            break
+    else:
+        raise TestFailure(f"{label} Run dialog never became ready")
+
+    def prompt(kind: str, text: str = "") -> None:
+        _wait_shell_prompt(
+            console,
+            artifacts,
+            kind,
+            text,
+            user=username,
+            evidence_name=evidence_name,
+        )
+
+    qmp.type_text("lg", interval=0.15)
+    prompt("run-dialog", "lg")
+    qmp.send_key("ret")
+    prompt("looking-glass")
+    expression = f'import("file://{module_path}")'
+    qmp.type_text(expression, interval=0.05)
+    prompt("looking-glass", expression)
+    qmp.send_key("ret")
 
 
 # Domain mixins intentionally share the VM/session vocabulary from this module.

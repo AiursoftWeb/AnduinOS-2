@@ -12,6 +12,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from PIL import Image, UnidentifiedImageError
 
@@ -24,6 +25,7 @@ from .serial import SerialConsole
 
 
 PERSISTENT_LIVE_FREE_SPACE_GIB = 4
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,10 @@ class QemuVm:
     @property
     def live_media_attached(self) -> bool:
         return self._live_media_attached
+
+    @property
+    def is_kvm(self) -> bool:
+        return self.config.acceleration == "kvm"
 
     def create_disk(self) -> None:
         if self.config.disk.exists():
@@ -491,6 +497,19 @@ def resolve_qemu(architecture: Architecture) -> tuple[str, str]:
     )
     use_kvm = native and os.access("/dev/kvm", os.R_OK | os.W_OK)
     return binary, "kvm" if use_kvm else "tcg,thread=multi"
+
+
+def is_kvm_vm(vm: object) -> bool:
+    """Return True unless the VM explicitly runs on non-KVM emulation (e.g. TCG)."""
+
+    config = getattr(vm, "config", None)
+    return getattr(config, "acceleration", "kvm") == "kvm"
+
+
+def scale_for_acceleration(vm: object, *, kvm: _T, non_kvm: _T) -> _T:
+    """Select the KVM or emulated (TCG) budget for a VM."""
+
+    return kvm if is_kvm_vm(vm) else non_kvm
 
 
 def allocate_tcp_port() -> int:

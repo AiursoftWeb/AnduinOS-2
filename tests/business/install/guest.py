@@ -292,8 +292,9 @@ def _authenticate_gdm_account(
 
 def _login_gdm(vm: QemuVm, username: str, password: str, timeout: float) -> None:
     assert vm.qmp is not None and vm.serial is not None
-    acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
-    effective_timeout = max(timeout, 360.0) if acceleration != "kvm" else float(timeout)
+    effective_timeout = scale_for_acceleration(
+        vm, kvm=float(timeout), non_kvm=max(timeout, 360.0)
+    )
     deadline = time.monotonic() + effective_timeout
     remote = "/run/anduinos-acceptance-gdm"
     prepared = False

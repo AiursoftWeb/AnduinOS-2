@@ -41,13 +41,12 @@ class InstallationPhases:
                         session_timeout_seconds=self.options.boot_timeout_seconds,
                     )
                     self.status(scenario.id, "Checking offline Live notifications for 10 seconds")
-                    acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
                     assert_live_notifications_quiet(
                         vm.serial,
                         vm.qmp,
                         artifacts,
-                        dialog_attempts=8 if acceleration != "kvm" else 3,
-                        input_sources_attempts=120 if acceleration != "kvm" else 30,
+                        dialog_attempts=scale_for_acceleration(vm, kvm=3, non_kvm=8),
+                        input_sources_attempts=scale_for_acceleration(vm, kvm=30, non_kvm=120),
                     )
                     vm.screenshot("live-notifications-quiet")
             wifi_state = None

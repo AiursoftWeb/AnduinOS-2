@@ -543,8 +543,9 @@ class LifecycleChecks:
             f"pgrep -u {shlex.quote(self.username)} -x gnome-shell >/dev/null; "
             "printf 'graphical-user=ready\\n'"
         )
-        acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
-        effective_timeout = max(timeout, 360.0) if acceleration != "kvm" else float(timeout)
+        effective_timeout = scale_for_acceleration(
+            vm, kvm=float(timeout), non_kvm=max(timeout, 360.0)
+        )
         deadline = time.monotonic() + effective_timeout
         next_input = 0.0
         attempts = 0
