@@ -6,6 +6,9 @@
 [![Documentation](https://img.shields.io/badge/docs-docs.anduinos.com-0d6efd)](https://docs.anduinos.com/)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2)](https://discord.gg/YGBzvmyBrR)
 [![Discussions](https://img.shields.io/badge/discussions-join-blue)](https://github.com/Anduin2017/AnduinOS/discussions)
+[![Reddit](https://img.shields.io/badge/Reddit-r%2FAnduinOS-FF4500)](https://reddit.com/r/AnduinOS/)
+[![X (Twitter)](https://img.shields.io/badge/X-@anduin17-000000)](https://x.com/anduin17)
+[![LinkedIn](https://img.shields.io/badge/LinkedIn-AIURSOFT-0A66C2)](https://www.linkedin.com/company/aiursoft-limited/)
 [![Man hours](https://manhours.aiursoft.com/r/github.com/aiursoftweb/anduinos-2.svg)](https://manhours.aiursoft.com/r/github.com/aiursoftweb/anduinos-2.html)
 
 <img align="right" width="100" height="100" src="./logo.svg" alt="AnduinOS logo">
@@ -30,8 +33,8 @@ This repository declaratively assembles bootable `amd64` and `arm64` AnduinOS im
 ## Installation
 
 <a name="download"></a>
-Download the latest release from the [AnduinOS website](https://www.anduinos.com/).
-Installation instructions and system requirements are available in the
+Download the latest release from the [AnduinOS website](https://www.anduinos.com/) ([Under the Hood](https://www.anduinos.com/under-the-hood) · [AnduinOS Pro](https://www.anduinos.com/pro) · [Official News](https://news.aiursoft.com/)).
+Installation instructions, system requirements, and the built-in **Docs Assistant** (bottom-right corner, no sign-in required) are available in the
 [AnduinOS documentation](https://docs.anduinos.com/).
 
 ![AnduinOS desktop](./screenshot.png)
@@ -144,7 +147,8 @@ Unit tests alone do not establish ISO installation or desktop acceptance. Existi
 - [APKG Packaging Guide](https://docs.anduinos.com/Apkg/Introduction.html)
 - [AnduinOS-Packages](https://github.com/AiursoftWeb/AnduinOS-Packages) & [APKG Toolchain](https://github.com/AiursoftWeb/Apkg)
 - [AnduinOS 2 bug reports and feature requests](https://github.com/AiursoftWeb/AnduinOS-2/issues)
-- [GitHub Discussions](https://github.com/Anduin2017/AnduinOS/discussions) · [Discord](https://discord.gg/YGBzvmyBrR) · [Reddit](https://reddit.com/r/AnduinOS/)
+- [Official News](https://news.aiursoft.com/) · [Under the Hood](https://www.anduinos.com/under-the-hood) · [AnduinOS Pro](https://www.anduinos.com/pro) · [License Center](https://licenses.anduinos.com/)
+- [GitHub Discussions](https://github.com/Anduin2017/AnduinOS/discussions) · [Discord](https://discord.gg/YGBzvmyBrR) · [Reddit (Community-run)](https://reddit.com/r/AnduinOS/) · [X (Twitter)](https://x.com/anduin17) · [LinkedIn](https://www.linkedin.com/company/aiursoft-limited/) · [Stoat](https://stt.gg/dPwPs8e6)
 
 Code and documentation contributions may be submitted as pull requests to
 this repository.
