@@ -13,6 +13,7 @@ from assertions.guest.ui import installer as installer_ui
 from assertions.guest.ui.core import UiFailure
 
 ROOT = Path(__file__).parents[1]
+INSTALLER_SOURCE = ROOT / "assertions/guest/ui/installer.py"
 
 
 def _row(text: str) -> SimpleNamespace:
@@ -44,12 +45,12 @@ class AddPartitionVerificationTests(unittest.TestCase):
                              return_value=good_row.row_text):
             coexistence_ui.add_partition_with_size(50 * 1024, known_rows=known_rows)
         self.assertEqual(set_value.call_args_list,
-                         [((50 * 1024,),), ((50 * 1024,),)])
+                         [(("partition_size", 50 * 1024),)] * 2)
         self.assertEqual(click.call_args_list, [(("add_partition",),)] * 2)
         remove.assert_called_once_with(wrong_row)
         self.assertEqual(verify.call_count, 2)
-        self.assertEqual(events[0][1]["event"], "add-partition-size-ignored")
-        self.assertEqual(events[-1][1]["event"], "add-partition-verified")
+        self.assertEqual(events[0][0][0], "add-partition-size-ignored")
+        self.assertEqual(events[-1][0][0], "add-partition-verified")
         self.assertIn(good_row.row_text, known_rows)
 
     def test_unhonored_size_fails_closed_after_bounded_retries(self):
@@ -110,12 +111,12 @@ class SelectExt4RootVerificationTests(unittest.TestCase):
                                  events.append((args, kwargs))):
             coexistence_ui.select_ext4_root()
         self.assertIn("coexistence-ext4-root-selected",
-                      [kwargs.get("event") for _args, kwargs in events])
+                      [args[0] for args, _kwargs in events if args])
 
 
 class ManualSmallDiskWiringTests(unittest.TestCase):
     def test_manual_small_disk_verifies_each_added_partition(self):
-        source = ROOT / "tests/assertions/guest/ui/installer.py"
+        source = INSTALLER_SOURCE
         tree = ast.parse(source.read_text())
         function = next(node for node in tree.body
                         if isinstance(node, ast.FunctionDef)
@@ -178,14 +179,13 @@ class StoreSearchRetryTests(unittest.TestCase):
                 [0.0, 0.0, 130.0, 130.0, 130.5]
             )
             shell_ui.exercise_store_search(Path("/tmp/evidence"), "Inkscape")
-        requests = [kwargs.get("request") for _args, kwargs in events
-                    if kwargs.get("event") == "qmp-key"
+        names = [args[0] for args, _kwargs in events if args]
+        requests = [kwargs.get("request") for args, kwargs in events
+                    if args and args[0] == "qmp-key"
                     and kwargs.get("request") == "store-result-activate"]
         self.assertEqual(len(requests), 2)
-        self.assertIn("store-activation-retry",
-                      [kwargs.get("event") for _args, kwargs in events])
-        self.assertIn("store-result-activated",
-                      [kwargs.get("event") for _args, kwargs in events])
+        self.assertIn("store-activation-retry", names)
+        self.assertIn("store-result-activated", names)
 
 
 if __name__ == "__main__":
