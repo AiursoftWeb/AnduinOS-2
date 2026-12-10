@@ -101,6 +101,111 @@ def focus_partition_creator() -> None:
     raise UiFailure("Could not focus/scroll the partition size input")
 
 
+_ROW_SIZE_PATTERN = re.compile(r"^\d+(?:\.\d+)? GiB · \d+–\d+ MiB$")
+
+
+def _row_size_labels() -> list[tuple[str, object]]:
+    """Collect created partition row size labels from the storage editor."""
+    labels = []
+    for node in visible_nodes():
+        if role(node) != "label":
+            continue
+        text = name(node) or ""
+        if _ROW_SIZE_PATTERN.fullmatch(text) and in_storage_editor(node):
+            labels.append((text, node))
+    return labels
+
+
+def partition_row_with_size(
+    size_mib: int,
+    *,
+    timeout: float = 20.0,
+    known: set[str] = frozenset(),
+):
+    """Find the freshly created row label for this size, re-scanning each poll.
+
+    The editor rebuilds after every partition edit and the accessibility tree
+    can keep stale copies of earlier rows, so never trust a captured node.
+    """
+    prefix = f"{size_mib / 1024:.1f} GiB"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for text, node in _row_size_labels():
+            if text.startswith(prefix + " ") and text not in known:
+                return node
+        time.sleep(0.25)
+    return None
+
+
+def remove_partition_row(size_label) -> None:
+    """Activate Remove on the row owning this size label, never another row."""
+    ancestor = size_label
+    for _ in range(8):
+        try:
+            ancestor = ancestor.get_parent()
+        except Exception:
+            ancestor = None
+        if ancestor is None:
+            break
+        subtree = list(walk(ancestor, maximum=120))
+        buttons = [
+            item
+            for item in subtree
+            if role(item) in {"button", "push button"}
+            and showing(item)
+            and name(item) in ("Remove", "移除")
+        ]
+        if len(buttons) == 1:
+            if not perform_action(actionable(buttons[0]), 0):
+                raise UiFailure("Could not activate Remove on the partition row")
+            return
+        if len(buttons) > 1:
+            raise UiFailure("Multiple Remove buttons matched the partition row")
+    raise UiFailure("Could not locate the Remove button for the partition row")
+
+
+def add_partition_with_size(size_mib: int, *, known_rows: set[str]) -> None:
+    """Add one partition and verify the editor really accepted the size.
+
+    The editor rebuilds after every add; a stale size spin button can accept
+    the requested value while the fresh dialog still defaults to the whole
+    free extent.  Verify the created row, remove a wrong row, and retry.
+    """
+    prefix = f"{size_mib / 1024:.1f} GiB"
+    for attempt in range(3):
+        focus_partition_creator()
+        set_numeric_value("partition_size", size_mib)
+        click_button("add_partition")
+        row = partition_row_with_size(size_mib, known=known_rows)
+        if row is not None:
+            known_rows.add(name(row) or "")
+            event("add-partition-verified", size_mib=size_mib, attempt=attempt)
+            return
+        event("add-partition-size-ignored", size_mib=size_mib, attempt=attempt)
+        stale = None
+        for text, node in _row_size_labels():
+            if not text.startswith(prefix + " ") and text not in known_rows:
+                stale = node
+                break
+        if stale is None:
+            continue
+        remove_partition_row(stale)
+        stale_text = ""
+        try:
+            stale_text = name(stale) or ""
+        except Exception:
+            stale_text = ""
+        deadline = time.monotonic() + 15
+        while stale_text and time.monotonic() < deadline:
+            try:
+                if not any(text == stale_text for text, _ in _row_size_labels()):
+                    break
+            except Exception:
+                break
+            time.sleep(0.25)
+    raise UiFailure(f"Partition size {size_mib} MiB was not honored by the editor")
+
+
 def select_new_esp(expected_path: str) -> None:
     dropdown = selected_esp_dropdown(expected_path)
     # Existing partition rows can put this selector below the scroll viewport.
@@ -144,7 +249,7 @@ def select_new_esp(expected_path: str) -> None:
     raise UiFailure("ESP dropdown did not select a new independent ESP")
 
 
-def select_ext4_root():
+def select_ext4_root(evidence: Path | None = None) -> None:
     def dropdown(timeout: float = 30.0):
         options = {"Btrfs (recommended)", "Btrfs（推荐）", "ext4 (classic)", "ext4（经典版）"}
         deadline = time.monotonic() + timeout
@@ -204,10 +309,25 @@ def select_ext4_root():
         raise UiFailure("ext4 root option was not exposed by the dropdown")
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if any(text.startswith("ext4") for text in dropdown_display_text(selected)):
+        # The editor rebuilds after partition edits, so the captured selector
+        # node can go stale while the fresh row already shows the chosen
+        # filesystem.  Re-scan every scoped selector face instead.
+        faces = []
+        for node in visible_nodes():
+            if role(node) != "combo box":
+                continue
+            try:
+                displayed = dropdown_display_text(node)
+            except UiFailure:
+                continue
+            if displayed and in_storage_editor(node):
+                faces.extend(displayed)
+        if any(text in ext4_choices for text in faces):
             event("coexistence-ext4-root-selected")
             return
         time.sleep(0.25)
+    if evidence is not None:
+        dump_accessibility(Path(evidence) / "ext4-root-verify-failed.txt")
     raise UiFailure("Root filesystem did not change to ext4")
 
 
@@ -327,12 +447,11 @@ def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
     # unified disk-layout page rather than added in Advanced Storage.
     root_mib = 96 * 1024 if shrinking and stage == "a" else 50 * 1024
     sizes = (root_mib,) if stage == "b-shared" else (1024, root_mib)
+    known_rows: set[str] = set()
     for size in sizes:
-        focus_partition_creator()
-        set_numeric_value("partition_size", size)
-        click_button("add_partition")
+        add_partition_with_size(size, known_rows=known_rows)
     if shrinking or str(config.get("filesystem")) == "ext4":
-        select_ext4_root()
+        select_ext4_root(evidence)
     dump_accessibility(evidence / "manual-coexistence-layout.txt")
     find("next", timeout=30, require_enabled=True)
     click("next")
