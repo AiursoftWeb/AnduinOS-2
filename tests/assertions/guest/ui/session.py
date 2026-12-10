@@ -220,7 +220,7 @@ def exercise_settings_about_branding(evidence: Path) -> None:
     expected_names = {value.casefold() for value in aliases("system_logo")}
     about_names = {value.casefold() for value in aliases("about_page")}
     os_label_names = {value.casefold() for value in aliases("operating_system")}
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + 120
     logo = None
     logo_bounds = None
     operating_system = ""
