@@ -322,40 +322,46 @@ class QemuVm:
         if self.running:
             raise RuntimeError("QEMU is already running")
         self._runtime = tempfile.TemporaryDirectory(prefix="anduinos-qemu-")
-        runtime = Path(self._runtime.name)
-        qmp_path = runtime / "qmp.sock"
-        serial_path = runtime / "serial.sock"
-        self.config.artifacts.mkdir(parents=True, exist_ok=True)
-        stem = phase or ("live" if attach_iso else "installed")
-        if self.config.tpm:
-            self._start_swtpm(runtime, stem)
-        log_path = self.config.artifacts / f"qemu-{stem}.log"
-        self._log = log_path.open("wb")
-        command = self.command(attach_iso=attach_iso)
-        (self.config.artifacts / f"qemu-{stem}.command").write_text(
-            _shell_render(command) + "\n", encoding="utf-8"
-        )
-        limiter = (
-            _file_size_limiter(self.config.file_size_limit_bytes)
-            if self.config.file_size_limit_bytes is not None
-            else None
-        )
-        self.process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=self._log,
-            stderr=subprocess.STDOUT,
-            preexec_fn=parent_death_preexec(limiter),
-        )
-        self._live_media_attached = attach_iso and self.config.live_media is not None
-        self.qmp = QmpClient(qmp_path, timeout=30)
-        self.qmp.connect()
-        if self.config.network is not Network.ONLINE:
-            self.qmp.set_link("nic0", up=False)
-        transcript = self.config.artifacts / f"serial-{stem}.log"
-        self.serial = SerialConsole(serial_path, transcript, timeout=30)
-        self.serial.connect()
-        self.qmp.execute("cont")
+        try:
+            runtime = Path(self._runtime.name)
+            qmp_path = runtime / "qmp.sock"
+            serial_path = runtime / "serial.sock"
+            self.config.artifacts.mkdir(parents=True, exist_ok=True)
+            stem = phase or ("live" if attach_iso else "installed")
+            if self.config.tpm:
+                self._start_swtpm(runtime, stem)
+            log_path = self.config.artifacts / f"qemu-{stem}.log"
+            self._log = log_path.open("wb")
+            command = self.command(attach_iso=attach_iso)
+            (self.config.artifacts / f"qemu-{stem}.command").write_text(
+                _shell_render(command) + "\n", encoding="utf-8"
+            )
+            limiter = (
+                _file_size_limiter(self.config.file_size_limit_bytes)
+                if self.config.file_size_limit_bytes is not None
+                else None
+            )
+            self.process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=self._log,
+                stderr=subprocess.STDOUT,
+                preexec_fn=parent_death_preexec(limiter),
+            )
+            self._live_media_attached = (
+                attach_iso and self.config.live_media is not None
+            )
+            self.qmp = QmpClient(qmp_path, timeout=30)
+            self.qmp.connect()
+            if self.config.network is not Network.ONLINE:
+                self.qmp.set_link("nic0", up=False)
+            transcript = self.config.artifacts / f"serial-{stem}.log"
+            self.serial = SerialConsole(serial_path, transcript, timeout=30)
+            self.serial.connect()
+            self.qmp.execute("cont")
+        except Exception:
+            self.stop()
+            raise
 
     def screenshot(self, name: str) -> Path:
         if self.qmp is None:
