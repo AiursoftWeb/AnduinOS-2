@@ -27,6 +27,14 @@ class InstallationContracts:
                 failures,
                 artifacts,
             )
+        if not getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
+            self._collect_gate_failure(
+                scenario,
+                "system.single-os-rtc-utc",
+                lambda: assert_single_os_rtc_utc_contract(vm.serial, artifacts),
+                failures,
+                artifacts,
+            )
         if failures:
             raise TestFailure(
                 "Installed-system release contracts failed:\n- "

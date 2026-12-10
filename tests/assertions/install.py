@@ -1274,6 +1274,36 @@ def assert_encrypted_storage_and_trim_contract(
         timeout=120,
     )
 
+def _single_os_rtc_utc_contract_script() -> str:
+    """Return the non-Windows installed-system UTC RTC regression script."""
+
+    return r"""
+set -euo pipefail
+local_rtc=$(timedatectl show -p LocalRTC --value)
+adjtime_present=no
+if [ -e /etc/adjtime ] || [ -L /etc/adjtime ]; then
+    adjtime_present=yes
+fi
+printf 'single-os-local-rtc=%s\nadjtime-present=%s\n' "$local_rtc" "$adjtime_present"
+test "$local_rtc" = no
+test "$adjtime_present" = no
+"""
+
+
+def assert_single_os_rtc_utc_contract(
+    console: SerialConsole,
+    evidence: Path,
+) -> None:
+    """Verify non-Windows installs keep default UTC RTC without /etc/adjtime."""
+
+    _record(
+        console,
+        _single_os_rtc_utc_contract_script(),
+        evidence / "system-single-os-rtc-utc.txt",
+        timeout=60,
+    )
+
+
 def _snapshots_manager_contract_script(supported: bool) -> str:
     """Return the installed factory-recovery contract for one filesystem."""
 

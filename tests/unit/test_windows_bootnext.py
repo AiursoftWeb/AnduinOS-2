@@ -14,8 +14,11 @@ from assertions.windows_bootnext import (
     assert_windows_oracle_absent,
     parse_windows_oracle,
     validate_windows_grub_contract,
+    validate_windows_rtc_contract,
 )
 from business.install.windows_bootnext import windows_bootnext_post_install_check_ids
+from assertions.install import _single_os_rtc_utc_contract_script
+from business.install.context import scenario_check_ids
 from framework.errors import ConfigurationError, TestFailure
 from framework.firmware import FirmwareSelection
 from framework.model import Architecture, Firmware, Network, StorageMode, TestMatrix, _load_scenario
@@ -175,3 +178,29 @@ class WindowsBootNextScenarioAndQemuTests(unittest.TestCase):
                     vm._runtime = None
                 self.assertIn("emulator,id=tpm0,chardev=chrtpm", cmd)
                 self.assertIn(expected_device, cmd)
+
+
+class WindowsRtcContractTests(unittest.TestCase):
+    def test_accepts_canonical_local_adjtime(self):
+        validate_windows_rtc_contract("0.0 0 0\n0\nLOCAL\n")
+        validate_windows_rtc_contract("0.0 0 0\r\n0\r\nLOCAL\r\n")
+
+    def test_rejects_utc_or_malformed_adjtime(self):
+        for bad in ("", "0.0 0 0\n0\nUTC\n", "LOCAL\n"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(
+                TestFailure, "LOCAL RTC"
+            ):
+                validate_windows_rtc_contract(bad)
+
+    def test_single_os_rtc_utc_check_runs_only_for_non_windows_scenarios(self):
+        script = _single_os_rtc_utc_contract_script()
+        self.assertIn("timedatectl show -p LocalRTC --value", script)
+        self.assertIn('test "$local_rtc" = no', script)
+        self.assertIn('test "$adjtime_present" = no', script)
+        matrix = TestMatrix.load(Path(__file__).resolve().parents[1] / "cases/install.json")
+        for case in matrix.scenarios:
+            checks = scenario_check_ids(case)
+            if case.storage_mode.windows_bootnext:
+                self.assertNotIn("system.single-os-rtc-utc", checks)
+            else:
+                self.assertIn("system.single-os-rtc-utc", checks)

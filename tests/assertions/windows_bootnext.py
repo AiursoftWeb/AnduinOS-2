@@ -150,3 +150,17 @@ def validate_windows_grub_contract(
         raise TestFailure(
             "Generated /boot/grub/grub.cfg is missing the chainload fallback"
         )
+
+
+EXPECTED_WINDOWS_ADJTIME = "0.0 0 0\n0\nLOCAL\n"
+
+
+def validate_windows_rtc_contract(adjtime_text: str) -> None:
+    """Validate installer-generated /etc/adjtime for Windows dual-boot RTC."""
+
+    normalized = adjtime_text.replace("\r\n", "\n")
+    if normalized != EXPECTED_WINDOWS_ADJTIME:
+        raise TestFailure(
+            "Installed /etc/adjtime does not configure LOCAL RTC for Windows dual-boot: "
+            f"expected {EXPECTED_WINDOWS_ADJTIME!r}, got {normalized!r}"
+        )
