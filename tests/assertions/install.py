@@ -8,7 +8,7 @@ import shlex
 from pathlib import Path
 
 from framework.errors import TestFailure
-from framework.model import Architecture, Filesystem, Firmware, Network, Scenario, SshPolicy, StorageMode
+from framework.model import Architecture, Firmware, Network, Scenario, SshPolicy
 from framework.serial import SerialConsole
 
 

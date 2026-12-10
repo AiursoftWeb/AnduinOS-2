@@ -4,7 +4,7 @@ import tempfile
 import io
 import json
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -17,7 +17,6 @@ from framework.feature_model import FeatureSuiteRegistry
 from framework.model import Architecture, Firmware, TestMatrix
 from framework.usb_iso import rewrite_config, assert_preserved_arguments
 from business.acceptance import _parser, main
-from business.install import scenario_check_ids
 from business.live_usb import USB_CASE_ID, _optical_warning_visible, live_usb_suite_checks, run_live_usb
 
 

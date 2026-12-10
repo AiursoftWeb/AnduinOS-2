@@ -5,7 +5,6 @@ import unittest
 
 from framework.firmware import FirmwareOverrides, resolve_firmware
 from framework.model import Architecture, Firmware, TestMatrix
-from framework.errors import ConfigurationError
 from assertions.install import _UNSUPPORTED_FIRMWARE_ASSERTION
 
 
