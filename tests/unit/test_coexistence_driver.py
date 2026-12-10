@@ -95,7 +95,9 @@ class SelectExt4RootVerificationTests(unittest.TestCase):
         option = SimpleNamespace(label="ext4（经典版）")
         with patch.object(coexistence_ui, "visible_nodes",
                           side_effect=[[combo], [combo], [option], [combo]]), \
-                patch.object(coexistence_ui, "role", return_value="combo box"), \
+                patch.object(coexistence_ui, "role",
+                             side_effect=lambda node:
+                                 "combo box" if hasattr(node, "face") else "label"), \
                 patch.object(coexistence_ui, "dropdown_display_text",
                              side_effect=lambda node: node.face), \
                 patch.object(coexistence_ui, "accessible_identity",
