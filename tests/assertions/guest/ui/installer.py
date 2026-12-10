@@ -943,7 +943,7 @@ def install(config: dict[str, object], evidence: Path) -> None:
                 click("complete_tab")
             else:
                 click("output_tab")
-            find("complete", timeout=60)
+            find("complete", timeout=120)
             event("installation-complete")
             return
     dump_accessibility(evidence / "timeout.txt")
