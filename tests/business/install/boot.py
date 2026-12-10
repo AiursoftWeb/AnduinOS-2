@@ -22,11 +22,12 @@ class BootChecks:
             )
             if result.returncode:
                 raise TestFailure("First-boot signing readiness failed:\n" + result.stdout[-8000:])
+            ui_timeout = 360 if vm.config.acceleration != "kvm" else 180
             result = vm.serial.run(
                 _desktop_command(self.defaults.username, (
                     "python3", f"{remote}/atspi_driver.py", "secure-boot-green",
                     "--evidence", f"{remote}/evidence",
-                ), managed=True), timeout=180, check=False,
+                ), managed=True), timeout=ui_timeout, check=False,
             )
             with (artifacts / "atspi-events.jsonl").open("a", encoding="utf-8") as stream:
                 stream.write(result.stdout + "\n")

@@ -892,3 +892,9 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         source = (ROOT / "assertions/guest/ui/installer.py").read_text(encoding="utf-8")
         body = source.split("def install(", 1)[1].split("\ndef ", 1)[0]
         self.assertIn("find(\"complete\", timeout=120)", body)
+
+
+    def test_secure_boot_first_boot_scales_ui_timeout_under_tcg(self):
+        source = (ROOT / "business/install/boot.py").read_text(encoding="utf-8")
+        body = source.split("def _assert_secure_boot_first_boot", 1)[1].split("def ", 1)[0]
+        self.assertIn("360 if vm.config.acceleration != \"kvm\" else 180", body)
