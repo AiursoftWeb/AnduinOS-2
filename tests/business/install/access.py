@@ -185,7 +185,7 @@ class AccessChecks:
                 f"{remote_root}/evidence",
             ),
         )
-        snap_timeout = 720 if vm.config.acceleration != "kvm" else 360
+        snap_timeout = scale_for_acceleration(vm, kvm=360, non_kvm=720)
         result = vm.serial.run(command, timeout=snap_timeout, check=False)
         with (artifacts / "atspi-events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(result.stdout + "\n")

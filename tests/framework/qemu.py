@@ -12,6 +12,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeVar
 
 from PIL import Image, UnidentifiedImageError
 
@@ -24,6 +25,7 @@ from .serial import SerialConsole
 
 
 PERSISTENT_LIVE_FREE_SPACE_GIB = 4
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,10 @@ class QemuVm:
     @property
     def live_media_attached(self) -> bool:
         return self._live_media_attached
+
+    @property
+    def is_kvm(self) -> bool:
+        return self.config.acceleration == "kvm"
 
     def create_disk(self) -> None:
         if self.config.disk.exists():
@@ -316,40 +322,46 @@ class QemuVm:
         if self.running:
             raise RuntimeError("QEMU is already running")
         self._runtime = tempfile.TemporaryDirectory(prefix="anduinos-qemu-")
-        runtime = Path(self._runtime.name)
-        qmp_path = runtime / "qmp.sock"
-        serial_path = runtime / "serial.sock"
-        self.config.artifacts.mkdir(parents=True, exist_ok=True)
-        stem = phase or ("live" if attach_iso else "installed")
-        if self.config.tpm:
-            self._start_swtpm(runtime, stem)
-        log_path = self.config.artifacts / f"qemu-{stem}.log"
-        self._log = log_path.open("wb")
-        command = self.command(attach_iso=attach_iso)
-        (self.config.artifacts / f"qemu-{stem}.command").write_text(
-            _shell_render(command) + "\n", encoding="utf-8"
-        )
-        limiter = (
-            _file_size_limiter(self.config.file_size_limit_bytes)
-            if self.config.file_size_limit_bytes is not None
-            else None
-        )
-        self.process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=self._log,
-            stderr=subprocess.STDOUT,
-            preexec_fn=parent_death_preexec(limiter),
-        )
-        self._live_media_attached = attach_iso and self.config.live_media is not None
-        self.qmp = QmpClient(qmp_path, timeout=30)
-        self.qmp.connect()
-        if self.config.network is not Network.ONLINE:
-            self.qmp.set_link("nic0", up=False)
-        transcript = self.config.artifacts / f"serial-{stem}.log"
-        self.serial = SerialConsole(serial_path, transcript, timeout=30)
-        self.serial.connect()
-        self.qmp.execute("cont")
+        try:
+            runtime = Path(self._runtime.name)
+            qmp_path = runtime / "qmp.sock"
+            serial_path = runtime / "serial.sock"
+            self.config.artifacts.mkdir(parents=True, exist_ok=True)
+            stem = phase or ("live" if attach_iso else "installed")
+            if self.config.tpm:
+                self._start_swtpm(runtime, stem)
+            log_path = self.config.artifacts / f"qemu-{stem}.log"
+            self._log = log_path.open("wb")
+            command = self.command(attach_iso=attach_iso)
+            (self.config.artifacts / f"qemu-{stem}.command").write_text(
+                _shell_render(command) + "\n", encoding="utf-8"
+            )
+            limiter = (
+                _file_size_limiter(self.config.file_size_limit_bytes)
+                if self.config.file_size_limit_bytes is not None
+                else None
+            )
+            self.process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=self._log,
+                stderr=subprocess.STDOUT,
+                preexec_fn=parent_death_preexec(limiter),
+            )
+            self._live_media_attached = (
+                attach_iso and self.config.live_media is not None
+            )
+            self.qmp = QmpClient(qmp_path, timeout=30)
+            self.qmp.connect()
+            if self.config.network is not Network.ONLINE:
+                self.qmp.set_link("nic0", up=False)
+            transcript = self.config.artifacts / f"serial-{stem}.log"
+            self.serial = SerialConsole(serial_path, transcript, timeout=30)
+            self.serial.connect()
+            self.qmp.execute("cont")
+        except Exception:
+            self.stop()
+            raise
 
     def screenshot(self, name: str) -> Path:
         if self.qmp is None:
@@ -491,6 +503,19 @@ def resolve_qemu(architecture: Architecture) -> tuple[str, str]:
     )
     use_kvm = native and os.access("/dev/kvm", os.R_OK | os.W_OK)
     return binary, "kvm" if use_kvm else "tcg,thread=multi"
+
+
+def is_kvm_vm(vm: object) -> bool:
+    """Return True unless the VM explicitly runs on non-KVM emulation (e.g. TCG)."""
+
+    config = getattr(vm, "config", None)
+    return getattr(config, "acceleration", "kvm") == "kvm"
+
+
+def scale_for_acceleration(vm: object, *, kvm: _T, non_kvm: _T) -> _T:
+    """Select the KVM or emulated (TCG) budget for a VM."""
+
+    return kvm if is_kvm_vm(vm) else non_kvm
 
 
 def allocate_tcp_port() -> int:

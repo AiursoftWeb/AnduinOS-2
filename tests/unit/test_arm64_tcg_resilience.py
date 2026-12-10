@@ -13,12 +13,16 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from business.desktop.context import _launch_looking_glass_module
 from business.desktop.lifecycle import LifecycleChecks
+from business.install.access import AccessChecks
+from business.install.boot import BootChecks
 from business.install.contracts import InstallationContracts
 from business.install.desktop import DesktopIntegrationChecks
 from business.install.guest import _inhibit_desktop_idle, _login_gdm
 from business.install.phases import InstallationPhases
 from framework.errors import ProtocolError, TestFailure
+from framework.qemu import is_kvm_vm, scale_for_acceleration
 from framework.serial import CommandResult
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -875,26 +879,279 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         self.assertIn("gdbus call --session --timeout=60 --dest org.a11y.Bus", cmd)
 
 
-    def test_snapshots_manager_scales_serial_timeout_under_tcg(self):
-        source = (ROOT / "business/install/access.py").read_text(encoding="utf-8")
-        body = source.split("def _exercise_snapshots_manager", 1)[1]
-        self.assertIn('720 if vm.config.acceleration != "kvm" else 360', body)
+    def test_acceleration_helpers_handle_kvm_tcg_and_partial_mocks(self):
+        self.assertTrue(is_kvm_vm(SimpleNamespace(config=SimpleNamespace(acceleration="kvm"))))
+        self.assertFalse(is_kvm_vm(SimpleNamespace(config=SimpleNamespace(acceleration="tcg"))))
+        self.assertFalse(
+            is_kvm_vm(SimpleNamespace(config=SimpleNamespace(acceleration="tcg,thread=multi")))
+        )
+        self.assertTrue(is_kvm_vm(SimpleNamespace()))
+        self.assertTrue(is_kvm_vm(SimpleNamespace(config=None)))
+        self.assertEqual(
+            360,
+            scale_for_acceleration(
+                SimpleNamespace(config=SimpleNamespace(acceleration="kvm")),
+                kvm=360,
+                non_kvm=720,
+            ),
+        )
+        self.assertEqual(
+            720,
+            scale_for_acceleration(
+                SimpleNamespace(config=SimpleNamespace(acceleration="tcg,thread=multi")),
+                kvm=360,
+                non_kvm=720,
+            ),
+        )
 
+    def test_launch_looking_glass_module_scales_dialog_timeout_and_imports_module(self):
+        for acceleration, expected_timeout in (("kvm", 5), ("tcg,thread=multi", 30)):
+            with self.subTest(acceleration=acceleration), tempfile.TemporaryDirectory() as tmp:
+                artifacts = Path(tmp)
+                serial = Mock()
+                qmp = Mock()
+                vm = SimpleNamespace(
+                    config=SimpleNamespace(acceleration=acceleration),
+                    serial=serial,
+                    qmp=qmp,
+                )
+                with patch("assertions.notifications._wait_shell_prompt", return_value=True) as wait_mock:
+                    _launch_looking_glass_module(
+                        vm,
+                        framework_root=ROOT,
+                        username="anduin",
+                        artifacts=artifacts,
+                        module_path="/tmp/demo.mjs",
+                        evidence_name="demo-ui.jsonl",
+                        label="Demo",
+                    )
+                first_call = wait_mock.call_args_list[0]
+                self.assertEqual("run-dialog", first_call.args[2])
+                self.assertEqual(expected_timeout, first_call.kwargs["timeout"])
+                self.assertEqual("demo-ui.jsonl", first_call.kwargs["evidence_name"])
+                qmp.type_text.assert_any_call('import("file:///tmp/demo.mjs")', interval=0.05)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vm = SimpleNamespace(
+                config=SimpleNamespace(acceleration="tcg"),
+                serial=Mock(),
+                qmp=Mock(),
+            )
+            with patch("assertions.notifications._wait_shell_prompt", return_value=False):
+                with self.assertRaisesRegex(TestFailure, "Demo Run dialog never became ready"):
+                    _launch_looking_glass_module(
+                        vm,
+                        framework_root=ROOT,
+                        username="anduin",
+                        artifacts=Path(tmp),
+                        module_path="/tmp/demo.mjs",
+                        evidence_name="demo-ui.jsonl",
+                        label="Demo",
+                    )
+            self.assertEqual(
+                3,
+                sum(call.args[0] == "alt-f2" for call in vm.qmp.send_key.call_args_list),
+            )
+
+    def test_snapshots_manager_scales_serial_timeout_under_tcg(self):
+        for acceleration, expected_timeout in (("kvm", 360), ("tcg,thread=multi", 720)):
+            with self.subTest(acceleration=acceleration), tempfile.TemporaryDirectory() as tmp:
+                artifacts = Path(tmp)
+                serial = Mock()
+                serial.run.side_effect = [
+                    CommandResult("", 0),
+                    CommandResult('{"event": "snapshots-manager"}\n', 0),
+                ]
+                vm = SimpleNamespace(
+                    config=SimpleNamespace(acceleration=acceleration),
+                    serial=serial,
+                )
+                harness = SimpleNamespace(
+                    status=Mock(),
+                    driver=Mock(),
+                    defaults=SimpleNamespace(username="anduin"),
+                )
+                scenario = SimpleNamespace(id="btrfs-case")
+                with (
+                    patch("business.install.access._retrieve_tree"),
+                    patch("business.install.access._retrieve_file"),
+                ):
+                    AccessChecks._exercise_snapshots_manager(harness, vm, scenario, artifacts)
+
+                snapshots_call = serial.run.call_args_list[1]
+                self.assertIn("snapshots-manager", snapshots_call.args[0])
+                self.assertEqual(expected_timeout, snapshots_call.kwargs["timeout"])
+                self.assertIs(False, snapshots_call.kwargs["check"])
 
     def test_fallback_boot_assertion_waits_for_local_fs_and_esp_mount(self):
-        source = (ROOT / "business/install/boot.py").read_text(encoding="utf-8")
-        body = source.split("def _assert_fallback_boot", 1)[1].split("def ", 1)[0]
-        self.assertIn("local-fs.target", body)
-        self.assertIn("findmnt -no SOURCE /boot/efi", body)
+        with tempfile.TemporaryDirectory() as tmp:
+            artifacts = Path(tmp)
+            serial = Mock()
+            serial.run.return_value = CommandResult('{"boot_current": "Boot0001"}\n', 0)
+            vm = SimpleNamespace(serial=serial)
+            harness = SimpleNamespace(_check_note=Mock())
+            scenario = SimpleNamespace(id="fallback-case")
 
+            BootChecks._assert_fallback_boot(harness, vm, scenario, artifacts)
+
+            script = serial.run.call_args.args[0]
+            self.assertIn("systemctl is-active --quiet local-fs.target", script)
+            self.assertIn("findmnt -no SOURCE /boot/efi", script)
+            self.assertEqual(120, serial.run.call_args.kwargs["timeout"])
+            self.assertIn("Boot0001", (artifacts / "uefi-entry-loss-recovery.txt").read_text(encoding="utf-8"))
+            harness._check_note.assert_called_once()
+
+            serial.run.return_value = CommandResult("efibootmgr failed", 1)
+            with self.assertRaisesRegex(TestFailure, "Default firmware fallback boot is not healthy"):
+                BootChecks._assert_fallback_boot(harness, vm, scenario, artifacts)
 
     def test_installer_completion_allows_extended_atspi_settle_after_output_toggle(self):
-        source = (ROOT / "assertions/guest/ui/installer.py").read_text(encoding="utf-8")
-        body = source.split("def install(", 1)[1].split("\ndef ", 1)[0]
-        self.assertIn("find(\"complete\", timeout=120)", body)
+        ns = _load_ui_functions("assertions/guest/ui/installer.py", "install")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "evidence"
+            evidence.mkdir()
+            fake_home = root / "home"
+            fake_home.mkdir()
 
+            clock = [0.0]
+            clicks: list[str] = []
+            finds: list[tuple[str, float | None]] = []
+            events: list[tuple[str, dict[str, object]]] = []
+            disk_child = SimpleNamespace(label="/dev/vda · 40 GiB", role="label")
+            disk_button = SimpleNamespace(
+                label="disk-row",
+                role="toggle button",
+                is_action=lambda: True,
+                children=(disk_child,),
+            )
+            disk_selected = [False]
+
+            def fake_visible_nodes():
+                return () if disk_selected[0] else (disk_button,)
+
+            def fake_perform_action(_node, _index):
+                disk_selected[0] = True
+                return True
+
+            def fake_find(key, timeout=None, **_kwargs):
+                finds.append((key, timeout))
+                return SimpleNamespace(label=key)
+
+            def fake_save_log(destination, _evidence):
+                destination.write_text("install completed cleanly\n", encoding="utf-8")
+
+            candidates_iter = iter(
+                (
+                    SimpleNamespace(label="keyboard"),
+                    SimpleNamespace(label="disk"),
+                    SimpleNamespace(label="summary"),
+                )
+            )
+            ns.update(
+                {
+                    "Path": Path,
+                    "re": __import__("re"),
+                    "time": SimpleNamespace(
+                        monotonic=lambda: clock[0],
+                        sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                    ),
+                    "ALIASES": {
+                        "keyboard": ("keyboard",),
+                        "firmware_complete": ("firmware_complete",),
+                        "edition": ("edition",),
+                        "disk": ("disk",),
+                        "software_sources": ("software_sources",),
+                        "summary": ("summary",),
+                        "complete_tab": ("complete_tab",),
+                    },
+                    "UiFailure": RuntimeError,
+                    "launch_installer": Mock(),
+                    "choose_chinese": Mock(),
+                    "click": lambda key, **_kw: clicks.append(key),
+                    "click_button": lambda key, **_kw: clicks.append(key),
+                    "find": fake_find,
+                    "find_candidates": lambda *_a, **_kw: next(candidates_iter),
+                    "find_optional": lambda key, *_a, **_kw: (
+                        SimpleNamespace(label="complete") if key == "complete" else None
+                    ),
+                    "matches": lambda node, cands: node.label in cands,
+                    "wait_page": Mock(),
+                    "assert_toggle": Mock(),
+                    "set_toggle": Mock(),
+                    "set_text": Mock(),
+                    "visible_nodes": fake_visible_nodes,
+                    "action_count": lambda _node: 1,
+                    "role": lambda node: getattr(node, "role", ""),
+                    "walk": lambda node, **_kw: getattr(node, "children", ()),
+                    "name": lambda node: getattr(node, "label", ""),
+                    "semantic_name": lambda value: value.strip().lower(),
+                    "aliases": lambda key: (key,),
+                    "perform_action": fake_perform_action,
+                    "confirm_supported_disk_capacity": Mock(),
+                    "assert_automatic_disk_layout": Mock(),
+                    "confirm_unencrypted_installation": Mock(),
+                    "assert_summary_plan": Mock(),
+                    "request_dialog_focused_activation": Mock(),
+                    "show_installer_output": Mock(),
+                    "wait_step_started": Mock(),
+                    "save_installer_log": fake_save_log,
+                    "dump_accessibility": Mock(),
+                    "event": lambda kind, **kw: events.append((kind, kw)),
+                }
+            )
+            config = {
+                "firmware": "uefi-sb",
+                "network": "offline",
+                "rime": False,
+                "online_features": False,
+                "filesystem": "ext4",
+                "storage_mode": "automatic",
+                "encrypted": False,
+                "full_name": "Anduin",
+                "username": "anduin",
+                "password": "secret",
+                "hostname": "anduinos",
+                "passwordless_sudo": False,
+                "automatic_login": False,
+                "ssh": "disabled",
+                "install_timeout_seconds": 30,
+            }
+            with patch.object(Path, "home", return_value=fake_home):
+                ns["install"](config, evidence)
+
+            self.assertEqual("output_tab", clicks[-1])
+            self.assertEqual(("complete", 120), finds[-1])
+            self.assertEqual(("installation-complete", {}), events[-1])
 
     def test_secure_boot_first_boot_scales_ui_timeout_under_tcg(self):
-        source = (ROOT / "business/install/boot.py").read_text(encoding="utf-8")
-        body = source.split("def _assert_secure_boot_first_boot", 1)[1].split("def ", 1)[0]
-        self.assertIn("360 if vm.config.acceleration != \"kvm\" else 180", body)
+        for acceleration, expected_timeout in (("kvm", 180), ("tcg,thread=multi", 360)):
+            with self.subTest(acceleration=acceleration), tempfile.TemporaryDirectory() as tmp:
+                artifacts = Path(tmp)
+                serial = Mock()
+                serial.run.side_effect = [
+                    CommandResult("", 0),
+                    CommandResult("signing-ready=ok\n", 0),
+                    CommandResult('{"event": "secure-boot-green"}\n', 0),
+                ]
+                vm = SimpleNamespace(
+                    config=SimpleNamespace(acceleration=acceleration),
+                    serial=serial,
+                    screenshot=Mock(),
+                )
+                harness = SimpleNamespace(
+                    driver=Mock(),
+                    defaults=SimpleNamespace(username="anduin"),
+                    _check_note=Mock(),
+                )
+                scenario = SimpleNamespace(id="sb-case")
+                with patch("business.install.boot._retrieve_tree") as retrieve_mock:
+                    BootChecks._assert_secure_boot_first_boot(harness, vm, scenario, artifacts)
+
+                ui_call = serial.run.call_args_list[2]
+                self.assertIn("secure-boot-green", ui_call.args[0])
+                self.assertEqual(expected_timeout, ui_call.kwargs["timeout"])
+                self.assertIs(False, ui_call.kwargs["check"])
+                vm.screenshot.assert_called_once_with("secure-boot-first-boot")
+                retrieve_mock.assert_called_once()
+                harness._check_note.assert_called_once()

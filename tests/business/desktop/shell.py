@@ -8,8 +8,6 @@ class ShellChecks:
         self, vm: QemuVm, base: PromotedBase, artifacts: Path,
     ) -> None:
         """A rejected reveal while dragging must not disable subsequent reveals."""
-        from assertions.notifications import PROMPT_PROBE, _wait_shell_prompt
-
         assert vm.serial is not None and vm.qmp is not None
         console, qmp = vm.serial, vm.qmp
         remote = "/tmp/anduinos-panel-autohide"
@@ -76,31 +74,15 @@ class ShellChecks:
         try:
             console.run(f"test ! -e {remote}.json && test ! -e {remote}.stop")
             console.upload(self.framework_root / "fixtures/panel_autohide.mjs", remote + ".mjs", 0o644)
-            console.upload(self.framework_root / "fixtures/shell_prompt.py", PROMPT_PROBE, 0o644)
-            acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
-            dialog_timeout = 30 if acceleration != "kvm" else 5
-            for _ in range(3):
-                qmp.send_key("esc")
-                qmp.send_key("alt-f2", hold_ms=150)
-                if _wait_shell_prompt(console, artifacts, "run-dialog", timeout=dialog_timeout,
-                                      check=False, user=self.username,
-                                      evidence_name="panel-autohide-ui.jsonl"):
-                    break
-            else:
-                raise TestFailure("Panel auto-hide Run dialog never became ready")
-
-            def prompt(kind, text=""):
-                _wait_shell_prompt(console, artifacts, kind, text, user=self.username,
-                                   evidence_name="panel-autohide-ui.jsonl")
-
-            qmp.type_text("lg", interval=0.15)
-            prompt("run-dialog", "lg")
-            qmp.send_key("ret")
-            prompt("looking-glass")
-            expression = f'import("file://{remote}.mjs")'
-            qmp.type_text(expression, interval=0.05)
-            prompt("looking-glass", expression)
-            qmp.send_key("ret")
+            _launch_looking_glass_module(
+                vm,
+                framework_root=self.framework_root,
+                username=self.username,
+                artifacts=artifacts,
+                module_path=f"{remote}.mjs",
+                evidence_name="panel-autohide-ui.jsonl",
+                label="Panel auto-hide",
+            )
             initial = observe(lambda state: state.get("ready") is True and
                               not state["overview"] and not state["locked"], "desktop ready")
             width, height = qmp.framebuffer_size()

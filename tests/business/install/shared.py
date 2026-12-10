@@ -73,7 +73,9 @@ from framework.qemu import (
     QemuConfig,
     QemuVm,
     allocate_tcp_port,
+    is_kvm_vm,
     resolve_qemu,
+    scale_for_acceleration,
 )
 from framework.spice_input import SpiceInputClient
 from framework.storage import GIB, DiskStorage, assert_disk_storage_ready

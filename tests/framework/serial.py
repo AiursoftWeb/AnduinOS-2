@@ -85,6 +85,7 @@ class SerialConsole:
         deadline = time.monotonic() + self.timeout
         last_error: OSError | None = None
         while time.monotonic() < deadline:
+            connection: socket.socket | None = None
             try:
                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 connection.connect(str(self.path))
@@ -92,8 +93,11 @@ class SerialConsole:
                 self._socket = connection
                 return
             except OSError as error:
+                if connection is not None:
+                    connection.close()
                 last_error = error
                 time.sleep(0.1)
+        self.close()
         raise ProtocolError(f"Cannot connect to serial socket: {last_error}")
 
     def close(self) -> None:

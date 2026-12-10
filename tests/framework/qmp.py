@@ -43,6 +43,7 @@ class QmpClient:
         deadline = time.monotonic() + self.timeout
         last_error: OSError | None = None
         while time.monotonic() < deadline:
+            connection: socket.socket | None = None
             try:
                 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 connection.settimeout(self.timeout)
@@ -55,8 +56,16 @@ class QmpClient:
                 self.execute("qmp_capabilities")
                 return
             except OSError as error:
+                self.close()
+                if connection is not None:
+                    connection.close()
                 last_error = error
                 time.sleep(0.1)
+            except Exception:
+                self.close()
+                if connection is not None:
+                    connection.close()
+                raise
         raise ProtocolError(f"Cannot connect to QMP socket: {last_error}")
 
     def close(self) -> None:

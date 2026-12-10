@@ -22,7 +22,7 @@ class BootChecks:
             )
             if result.returncode:
                 raise TestFailure("First-boot signing readiness failed:\n" + result.stdout[-8000:])
-            ui_timeout = 360 if vm.config.acceleration != "kvm" else 180
+            ui_timeout = scale_for_acceleration(vm, kvm=180, non_kvm=360)
             result = vm.serial.run(
                 _desktop_command(self.defaults.username, (
                     "python3", f"{remote}/atspi_driver.py", "secure-boot-green",

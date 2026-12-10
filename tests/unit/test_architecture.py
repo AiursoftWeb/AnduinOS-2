@@ -1,6 +1,6 @@
 """Architecture contracts that keep the acceptance system small and singular."""
 
-from support import *  # noqa: F403
+from unit.support import *  # noqa: F403
 
 import builtins
 import dis
