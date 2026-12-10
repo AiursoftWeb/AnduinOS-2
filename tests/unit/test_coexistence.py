@@ -577,6 +577,11 @@ class CoexistenceUiTests(unittest.TestCase):
         self.ui.selected_esp_dropdown = Mock()
         self.ui.focus_partition_creator = Mock()
         self.ui.select_new_esp = Mock()
+        # Partition rows appear immediately in this stub; the real helper
+        # polls and rebuilds are exercised in test_coexistence_driver.
+        self.ui.partition_row_with_size = Mock(
+            return_value=SimpleNamespace(text="50.0 GiB · 1025–52225 MiB")
+        )
         self.core = core
         self.installer = installer
 
@@ -648,7 +653,7 @@ class CoexistenceUiTests(unittest.TestCase):
             "resize_ext4_path": "/dev/vda2"}, Path("/evidence"))
         self.assertEqual("shrink", order.mock_calls[0][0])
         self.ui.plan_ext4_shrink.assert_called_once_with("/dev/vda2")
-        self.ui.select_ext4_root.assert_called_once_with()
+        self.ui.select_ext4_root.assert_called_once_with(Path("/evidence"))
         self.assertEqual([1024, 51200],
                          [c.args[1] for c in self.core.set_numeric_value.call_args_list])
 
