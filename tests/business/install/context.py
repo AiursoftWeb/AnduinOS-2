@@ -81,6 +81,8 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
     )
     installed_index = checks.index("installed-contracts") + 1
     checks[installed_index:installed_index] = RELEASE_CONTRACT_CHECKS
+    if not getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
+        checks.insert(checks.index("installed.system-release"), "system.single-os-rtc-utc")
     # The Wi-Fi lab verifies local connectivity without DNS or Internet access.
     if getattr(scenario, "encrypted", False):
         checks.insert(checks.index("factory-recovery-baselines") + 1, "storage.encrypted-trim")

@@ -145,14 +145,40 @@ def select_new_esp(expected_path: str) -> None:
 
 
 def select_ext4_root():
-    def dropdown():
+    def dropdown(timeout: float = 30.0):
         options = {"Btrfs (recommended)", "Btrfs（推荐）", "ext4 (classic)", "ext4（经典版）"}
-        candidates = [node for node in visible_nodes() if role(node) == "combo box"
-            and in_storage_editor(node) and options.intersection(dropdown_display_text(node))]
-        identities = {accessible_identity(node) for node in candidates}
-        if None in identities or len(identities) != 1:
-            raise UiFailure("Cannot uniquely identify the manual root filesystem selector")
-        return candidates[0]
+        deadline = time.monotonic() + timeout
+        diagnostic = []
+        while True:
+            matches = {}
+            diagnostic = []
+            null_identity = False
+            for node in visible_nodes():
+                if role(node) != "combo box":
+                    continue
+                displayed = dropdown_display_text(node)
+                if not options.intersection(displayed):
+                    continue
+                identity = accessible_identity(node)
+                scoped = in_storage_editor(node)
+                diagnostic.append({
+                    "identity": identity,
+                    "displayed": displayed,
+                    "in_storage_editor": scoped,
+                })
+                if scoped:
+                    if identity is None:
+                        null_identity = True
+                    else:
+                        matches.setdefault(identity, node)
+            if not null_identity and len(matches) == 1:
+                return next(iter(matches.values()))
+            if time.monotonic() >= deadline:
+                event("root-filesystem-selector-ambiguous", candidates=diagnostic)
+                raise UiFailure(
+                    f"Cannot uniquely identify the manual root filesystem selector: {diagnostic!r}"
+                )
+            time.sleep(0.25)
     selected = dropdown()
     for attempt in range(80):
         selected = dropdown()

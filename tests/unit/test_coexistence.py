@@ -724,3 +724,38 @@ class CoexistenceUiTests(unittest.TestCase):
         combo.expanded = False
         combo.kids = (choice, self.node(kind="list box", kids=(choice,)))
         self.assertEqual((), self.ui.dropdown_display_text(combo))
+
+    def test_select_ext4_root_polls_until_root_dropdown_appears(self):
+        frame = self.node("AnduinOS Installer", kind="frame")
+        frame.app = SimpleNamespace(bus_name=":1.1")
+        frame.path = "/frame"
+        frame.get_parent = lambda: None
+        storage = self.node("Advanced Storage", kind="grouping")
+        storage.app = SimpleNamespace(bus_name=":1.1")
+        storage.path = "/storage"
+        storage.get_parent = lambda: frame
+        btrfs = self.node("Btrfs (recommended)")
+        ext4 = self.node("ext4 (classic)")
+        combo = self.node(kind="combo box", kids=(btrfs,))
+        combo.app = SimpleNamespace(bus_name=":1.1")
+        combo.path = "/combo"
+        combo.get_parent = lambda: storage
+        calls = {"n": 0}
+
+        def visible():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return []
+            if calls["n"] == 2:
+                return [combo]
+            if calls["n"] == 3:
+                return [combo]
+            combo.kids = (ext4,)
+            return [combo, ext4]
+
+        self.core.visible_nodes.side_effect = visible
+        self.ui.focus_within = Mock(return_value=True)
+        self.ui.time = SimpleNamespace(monotonic=lambda: 0.0, sleep=Mock())
+        self.ui.select_ext4_root()
+        self.assertGreaterEqual(calls["n"], 4)
+        self.core.event.assert_any_call("coexistence-ext4-root-selected")

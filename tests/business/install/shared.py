@@ -33,6 +33,7 @@ from assertions.install import (
     assert_no_image_junk,
     assert_passwordless_sudo_behavior,
     assert_release_contract,
+    assert_single_os_rtc_utc_contract,
 )
 from framework.base import PromotedBase, _discard_variable_store, promote_base
 from assertions.notifications import assert_live_notifications_quiet

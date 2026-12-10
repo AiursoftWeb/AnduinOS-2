@@ -10,6 +10,7 @@ from assertions.windows_bootnext import (
     assert_windows_oracle_absent,
     parse_windows_oracle,
     validate_windows_grub_contract,
+    validate_windows_rtc_contract,
 )
 from fixtures.windows_oracle import (
     build_windows_tpm_oracle,
@@ -233,6 +234,9 @@ mount "$root_device" "$mountpoint"
 mount -o ro,nosuid,nodev,noexec "$esp_device" "$esp_mnt"
 mount -o ro,nosuid,nodev,noexec /dev/vda1 "$win_mnt"
 test -x "$mountpoint/etc/grub.d/42_anduinos_windows"
+test ! -L "$mountpoint/etc/adjtime"
+test -f "$mountpoint/etc/adjtime"
+test "$(stat -c '%a' "$mountpoint/etc/adjtime")" = 644
 test -s "$esp_mnt/EFI/AnduinOS/{helper}"
 test -s "$mountpoint/var/lib/shim-signed/mok/MOK.der"
 openssl x509 -inform DER -in "$mountpoint/var/lib/shim-signed/mok/MOK.der" -out "$mok_pem"
@@ -241,6 +245,8 @@ grub-script-check "$mountpoint/boot/grub/grub.cfg"
 test "$(sha256sum "$win_mnt/EFI/Microsoft/Boot/bootmgfw.efi" | awk '{{print $1}}')" = {shlex.quote(oracle_sha256)}
 printf '=== 42_ANDUINOS_WINDOWS ===\\n'
 cat "$mountpoint/etc/grub.d/42_anduinos_windows"
+printf '=== ETC_ADJTIME ===\\n'
+cat "$mountpoint/etc/adjtime"
 printf '=== GRUB_CFG ===\\n'
 cat "$mountpoint/boot/grub/grub.cfg"
 printf '=== INSTRUMENTATION ===\\n'
@@ -255,16 +261,19 @@ sync
                 inspect_res.stdout + "\n", encoding="utf-8"
             )
             marker_script = "=== 42_ANDUINOS_WINDOWS ===\n"
+            marker_adjtime = "=== ETC_ADJTIME ===\n"
             marker_cfg = "=== GRUB_CFG ===\n"
             marker_inst = "=== INSTRUMENTATION ===\n"
             if (
                 marker_script not in inspect_res.stdout
+                or marker_adjtime not in inspect_res.stdout
                 or marker_cfg not in inspect_res.stdout
                 or marker_inst not in inspect_res.stdout
             ):
-                raise TestFailure("Missing GRUB contract output markers")
+                raise TestFailure("Missing GRUB/RTC contract output markers")
             after_script = inspect_res.stdout.split(marker_script, 1)[1]
-            grub_script, after_cfg = after_script.split(marker_cfg, 1)
+            grub_script, after_adjtime = after_script.split(marker_adjtime, 1)
+            adjtime_text, after_cfg = after_adjtime.split(marker_cfg, 1)
             grub_cfg = after_cfg.split(marker_inst, 1)[0]
             validate_windows_grub_contract(
                 grub_script,
@@ -272,6 +281,7 @@ sync
                 esp_partuuid=win_partuuid,
                 architecture=self.architecture,
             )
+            validate_windows_rtc_contract(adjtime_text)
             self._assert_live_cleanup(vm, artifacts)
             _power_off(vm)
             self._check_note(
@@ -362,6 +372,11 @@ mount -o ro,nosuid,nodev,noexec /dev/vda1 "$mountpoint"
 test "$(sha256sum "$mountpoint/EFI/Microsoft/Boot/bootmgfw.efi" | awk '{{print $1}}')" = {shlex.quote(oracle_sha256)}
 umount "$mountpoint"
 rmdir "$mountpoint"
+local_rtc=$(timedatectl show -p LocalRTC --value)
+printf 'windows-dualboot-local-rtc=%s\\n' "$local_rtc"
+test "$local_rtc" = yes
+test ! -L /etc/adjtime && test -f /etc/adjtime
+test "$(tail -n 1 /etc/adjtime)" = LOCAL
 """,
                 timeout=240,
             )
@@ -376,5 +391,5 @@ rmdir "$mountpoint"
             self._check_note(
                 scenario,
                 "windows.return-to-anduinos",
-                "Firmware returned cleanly to AnduinOS; BootNext consumed; BootOrder preserved",
+                "Firmware returned cleanly to AnduinOS; BootNext consumed; BootOrder preserved; LocalRTC=yes",
             )
