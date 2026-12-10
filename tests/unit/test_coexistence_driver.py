@@ -191,6 +191,8 @@ class StoreSearchRetryTests(unittest.TestCase):
         self.assertEqual(len(requests), 2)
         self.assertIn("store-activation-retry", names)
         self.assertIn("store-result-activated", names)
+        store_events = [kwargs for args, kwargs in events if args and args[0] == "store-search"]
+        self.assertEqual(store_events[0].get("application"), "gnome-software")
 
 
 if __name__ == "__main__":

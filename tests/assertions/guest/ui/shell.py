@@ -746,6 +746,7 @@ def exercise_store_search(evidence: Path, app_name: str) -> None:
             )
         ]
         if app_nodes:
+            software_application = owning_application(app_nodes[0])
             break
         if not software_application:
             for application in [name(item) for item in children(desktop())]:
