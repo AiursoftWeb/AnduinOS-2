@@ -94,7 +94,7 @@ class SelectExt4RootVerificationTests(unittest.TestCase):
         combo = SimpleNamespace(face=("Btrfs (recommended)", "ext4 (classic)"))
         option = SimpleNamespace(label="ext4（经典版）")
         with patch.object(coexistence_ui, "visible_nodes",
-                          side_effect=[[combo], [combo], [option], [combo]]), \
+                          side_effect=[[combo], [combo], [combo], [option], [combo]]), \
                 patch.object(coexistence_ui, "role",
                              side_effect=lambda node:
                                  "combo box" if hasattr(node, "face") else "label"), \
@@ -130,6 +130,9 @@ class ManualSmallDiskWiringTests(unittest.TestCase):
             known_rows.add(f"{size_mib / 1024:.1f} GiB · 1–1025 MiB")
 
         namespace = {
+            "__name__": "assertions.guest.ui.installer",
+            "__package__": "assertions.guest.ui",
+            "__spec__": None,
             "Path": SimpleNamespace(home=lambda: Path("/tmp")),
             "assert_toggle": Mock(),
             "enabled": lambda _node: False,
