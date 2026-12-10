@@ -153,6 +153,7 @@ def select_ext4_root():
         if None in identities or len(identities) != 1:
             raise UiFailure("Cannot uniquely identify the manual root filesystem selector")
         return candidates[0]
+    selected = dropdown()
     for attempt in range(80):
         selected = dropdown()
         if focus_within(selected):
@@ -161,12 +162,27 @@ def select_ext4_root():
         time.sleep(0.3)
     else:
         raise UiFailure("Cannot focus the root filesystem selector")
-    for request, key in (("open-root-filesystem", "spc"), ("first-root-filesystem", "home"),
-                         ("choose-ext4-root", "down"), ("accept-ext4-root", "ret")):
-        event("qmp-key", request=request, key=key)
-        time.sleep(0.3)
-    if not any(text.startswith("ext4") for text in dropdown_display_text(dropdown())):
-        raise UiFailure("Root filesystem did not change to ext4")
+    event("qmp-key", request="open-root-filesystem", key="spc")
+    ext4_choices = ("ext4 (classic)", "ext4（经典版）")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if any(name(item) in ext4_choices for item in visible_nodes()):
+            event("qmp-key", request="first-root-filesystem", key="home")
+            time.sleep(0.3)
+            event("qmp-key", request="choose-ext4-root", key="down")
+            time.sleep(0.3)
+            event("qmp-key", request="accept-ext4-root", key="ret")
+            break
+        time.sleep(0.25)
+    else:
+        raise UiFailure("ext4 root option was not exposed by the dropdown")
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if any(text.startswith("ext4") for text in dropdown_display_text(selected)):
+            event("coexistence-ext4-root-selected")
+            return
+        time.sleep(0.25)
+    raise UiFailure("Root filesystem did not change to ext4")
 
 
 def _click_partition_resize_button(expected_path):

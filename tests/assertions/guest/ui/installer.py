@@ -96,7 +96,35 @@ def connect_wifi_from_installer(config: dict[str, object], evidence: Path) -> No
     ssid = str(config.get("wifi_ssid", ""))
     if not ssid or len(ssid.encode("utf-8")) > 32:
         raise UiFailure("Wi-Fi scenario has no valid SSID")
-    click_exact_name(ssid, timeout=90)
+    application = find("network", timeout=30).get_application()
+    application_name = name(application) if application is not None else ""
+    app_scope = application_name or None
+    scan_deadline = time.monotonic() + 60
+    last_refresh = time.monotonic()
+    while time.monotonic() < scan_deadline:
+        node_reader = globals().get("visible_application_nodes")
+        nodes = (
+            node_reader(app_scope)
+            if app_scope and node_reader is not None
+            else visible_nodes()
+        )
+        if any(name(item) == ssid for item in nodes):
+            break
+        if time.monotonic() - last_refresh >= 15:
+            refresh_btn = globals().get("find_optional", lambda *_a, **_k: None)(
+                "refresh_wifi", 0.25
+            )
+            if refresh_btn is not None and globals().get("enabled", lambda _n: False)(
+                refresh_btn
+            ):
+                globals().get("perform_named_activation", lambda _n: None)(refresh_btn)
+                last_refresh = time.monotonic()
+        time.sleep(0.5)
+    click_exact_name(
+        ssid,
+        timeout=180,
+        application_name=app_scope,
+    )
     password_length = config.get("wifi_password_length")
     if isinstance(password_length, bool) or not isinstance(password_length, int):
         raise UiFailure("Wi-Fi scenario has no safe password-length contract")
@@ -200,17 +228,28 @@ def connect_wifi_from_installer(config: dict[str, object], evidence: Path) -> No
     )
 
 
-def assert_step_completed(key: str) -> None:
-    nodes = [item for item in visible_nodes() if name(item)]
-    for index, item in enumerate(nodes):
-        if not matches(item, aliases(key)):
-            continue
-        previous = name(nodes[index - 1]) if index else ""
-        if previous != "✓":
-            raise UiFailure(f"Installer step did not complete: {key} ({previous!r})")
-        event("step-complete", step=key)
-        return
-    raise UiFailure(f"Installer completion page is missing step: {key}")
+def assert_step_completed(key: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    last_previous: str | None = None
+    while True:
+        nodes = [item for item in visible_nodes() if name(item)]
+        found = False
+        for index, item in enumerate(nodes):
+            if not matches(item, aliases(key)):
+                continue
+            found = True
+            previous = name(nodes[index - 1]) if index else ""
+            if previous == "✓":
+                event("step-complete", step=key)
+                return
+            last_previous = previous
+        if time.monotonic() >= deadline:
+            if found:
+                raise UiFailure(
+                    f"Installer step did not complete: {key} ({last_previous!r})"
+                )
+            raise UiFailure(f"Installer completion page is missing step: {key}")
+        time.sleep(0.25)
 
 
 def wait_step_started(key: str, timeout: float = 60) -> None:
@@ -430,34 +469,102 @@ def wait_application(candidates: tuple[str, ...], timeout: float = 90) -> str:
     raise UiFailure(f"AT-SPI did not discover application {candidates!r}")
 
 
+def _installer_processes() -> list[tuple[int, list[bytes]]]:
+    processes: list[tuple[int, list[bytes]]] = []
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = [arg for arg in (entry / "cmdline").read_bytes().split(b"\0") if arg]
+        except OSError:
+            continue
+        if any(
+            arg == b"anduinos-installer-beta"
+            or arg.endswith(b"/anduinos-installer-beta")
+            or arg.endswith(b"/anduinos-installer-beta/create-live-shortcut")
+            or arg.endswith(b"/anduinos-installer-beta/main.py")
+            for arg in args
+        ):
+            processes.append((int(entry.name), args))
+    return processes
+
+
+INSTALLER_AT_SPI_APPLICATIONS = (
+    "main.py",
+    "anduinos-installer-beta",
+    "com.anduinos.InstallerBeta",
+    "com.anduinos.InstallerBeta.ProTest",
+)
+
+
+def _kill_mismatched_installer_processes() -> None:
+    mismatched = [
+        pid
+        for pid, args in _installer_processes()
+        if b"--bypass-payment" not in args
+    ]
+    for pid in mismatched:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    if mismatched:
+        deadline = time.monotonic() + 15
+        remaining = set(mismatched)
+        while remaining:
+            alive = {pid for pid, _ in _installer_processes()}
+            remaining &= alive
+            if not remaining:
+                break
+            if time.monotonic() >= deadline:
+                raise UiFailure("Existing installer process did not close")
+            time.sleep(0.25)
+
+
 def launch_installer(bypass_payment: bool = False) -> subprocess.Popen | None:
     shell = wait_application(("gnome-shell", "GNOME Shell"))
     event("desktop", application=shell)
     process = None
-    welcome = find_optional("welcome", 2)
-    if welcome is not None and bypass_payment:
-        pid = welcome.get_application().get_process_id()
-        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
-        if b"--bypass-payment" not in command:
-            if not any(b"anduinos-installer-beta" in arg for arg in command):
-                raise UiFailure("Welcome window is not the expected installer")
-            os.kill(pid, 15)
-            deadline = time.monotonic() + 15
-            while find_optional("welcome", 0.25) is not None:
-                if time.monotonic() >= deadline:
-                    raise UiFailure("Existing installer did not close")
-            welcome = None
-    if welcome is None:
-        process = subprocess.Popen(
-            ["anduinos-installer-beta"] + (["--bypass-payment"] if bypass_payment else []),
-            stdin=subprocess.DEVNULL,
-            stdout=open("/tmp/anduinos-installer-ui.stdout", "wb"),
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-        welcome = find("welcome", timeout=90)
+    with application_scope(INSTALLER_AT_SPI_APPLICATIONS):
+        welcome = find_optional("welcome", 2)
+        if welcome is not None and bypass_payment:
+            pid = welcome.get_application().get_process_id()
+            command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+            if b"--bypass-payment" not in command:
+                if not any(b"anduinos-installer-beta" in arg for arg in command):
+                    raise UiFailure("Welcome window is not the expected installer")
+                os.kill(pid, signal.SIGTERM)
+                deadline = time.monotonic() + 15
+                while find_optional("welcome", 0.25) is not None:
+                    if time.monotonic() >= deadline:
+                        raise UiFailure("Existing installer did not close")
+                welcome = None
+        if bypass_payment:
+            _kill_mismatched_installer_processes()
+        if welcome is None and _installer_processes():
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                welcome = find_optional("welcome", 0.5)
+                if welcome is not None:
+                    break
+                if not _installer_processes():
+                    break
+                time.sleep(0.25)
+        if welcome is None:
+            process = subprocess.Popen(
+                ["anduinos-installer-beta"] + (["--bypass-payment"] if bypass_payment else []),
+                stdin=subprocess.DEVNULL,
+                stdout=open("/tmp/anduinos-installer-ui.stdout", "wb"),
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            welcome = find("welcome", timeout=180)
+        if bypass_payment:
+            _kill_mismatched_installer_processes()
     application = welcome.get_application()
-    event("installer", application=name(application) or "unnamed", window=name(welcome))
+    app_name = name(application) or ""
+    set_default_application_scope(app_name or INSTALLER_AT_SPI_APPLICATIONS)
+    event("installer", application=app_name or "unnamed", window=name(welcome))
     return process
 
 
@@ -500,13 +607,18 @@ def choose_chinese() -> None:
 def show_installer_output() -> None:
     """Open output once, through either the old tab or the new toggle."""
     if find_optional("copy_log", 0.25) is None:
-        click("output_tab")
-    find("copy_log", timeout=10)
+        click("output_tab", timeout=90)
+    find("copy_log", timeout=60)
 
 
 def save_installer_log(destination: Path, evidence: Path) -> None:
     """Use the actual save chooser; older installers save without a dialog."""
     click("save_log")
+    with application_scope(None):
+        _save_installer_log_desktop(destination, evidence)
+
+
+def _save_installer_log_desktop(destination: Path, evidence: Path) -> None:
     deadline = time.monotonic() + 120
     chooser = None
     while time.monotonic() < deadline:
@@ -831,7 +943,7 @@ def install(config: dict[str, object], evidence: Path) -> None:
                 click("complete_tab")
             else:
                 click("output_tab")
-            find("complete", timeout=10)
+            find("complete", timeout=60)
             event("installation-complete")
             return
     dump_accessibility(evidence / "timeout.txt")

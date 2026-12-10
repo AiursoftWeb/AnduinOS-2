@@ -77,10 +77,12 @@ class ShellChecks:
             console.run(f"test ! -e {remote}.json && test ! -e {remote}.stop")
             console.upload(self.framework_root / "fixtures/panel_autohide.mjs", remote + ".mjs", 0o644)
             console.upload(self.framework_root / "fixtures/shell_prompt.py", PROMPT_PROBE, 0o644)
+            acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
+            dialog_timeout = 30 if acceleration != "kvm" else 5
             for _ in range(3):
                 qmp.send_key("esc")
                 qmp.send_key("alt-f2", hold_ms=150)
-                if _wait_shell_prompt(console, artifacts, "run-dialog", timeout=5,
+                if _wait_shell_prompt(console, artifacts, "run-dialog", timeout=dialog_timeout,
                                       check=False, user=self.username,
                                       evidence_name="panel-autohide-ui.jsonl"):
                     break

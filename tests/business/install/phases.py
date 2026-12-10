@@ -41,7 +41,14 @@ class InstallationPhases:
                         session_timeout_seconds=self.options.boot_timeout_seconds,
                     )
                     self.status(scenario.id, "Checking offline Live notifications for 10 seconds")
-                    assert_live_notifications_quiet(vm.serial, vm.qmp, artifacts)
+                    acceleration = getattr(getattr(vm, "config", None), "acceleration", "kvm")
+                    assert_live_notifications_quiet(
+                        vm.serial,
+                        vm.qmp,
+                        artifacts,
+                        dialog_attempts=8 if acceleration != "kvm" else 3,
+                        input_sources_attempts=120 if acceleration != "kvm" else 30,
+                    )
                     vm.screenshot("live-notifications-quiet")
             wifi_state = None
             if wifi_lab is not None:
@@ -346,16 +353,19 @@ printf 'mode=persistent-second-boot\nsentinel=survived\ndevice=%s\nupperdir=%s\n
             ),
             managed=True,
         )
-        result = _run_with_qmp_key_requests(
-            vm,
-            command,
-            timeout=self.options.install_timeout_seconds + 300,
-            secret_texts=(
-                {"wifi-password": wifi_lab.password}
-                if wifi_lab is not None
-                else None
-            ),
-        )
+        with _inhibit_desktop_idle(
+            vm.serial, user, artifacts, artifact_prefix="live-"
+        ):
+            result = _run_with_qmp_key_requests(
+                vm,
+                command,
+                timeout=self.options.install_timeout_seconds + 300,
+                secret_texts=(
+                    {"wifi-password": wifi_lab.password}
+                    if wifi_lab is not None
+                    else None
+                ),
+            )
         (artifacts / "atspi-events.jsonl").write_text(
             result.stdout + "\n", encoding="utf-8"
         )
@@ -474,6 +484,7 @@ fi
                 self.defaults.username,
                 self.defaults.hostname.casefold(),
                 artifacts,
+                session_timeout_seconds=self.options.boot_timeout_seconds,
             )
         with self._check(scenario, "installed.system-release"):
             assert_system_release(
