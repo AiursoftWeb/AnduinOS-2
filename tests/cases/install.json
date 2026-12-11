@@ -415,6 +415,26 @@
       "snapshots_manager": true,
       "mok_enrollment": false,
       "encrypted": true
+    },
+    {
+      "id": "uefi-nosb-offline-ext4-encrypted",
+      "architectures": [
+        "amd64",
+        "arm64"
+      ],
+      "firmware": "uefi-nosb",
+      "network": "offline",
+      "filesystem": "ext4",
+      "live_mode": "temporary",
+      "rime": false,
+      "online_features": false,
+      "ssh": "disabled",
+      "passwordless_sudo": false,
+      "automatic_login": false,
+      "desktop_contracts": false,
+      "snapshots_manager": false,
+      "mok_enrollment": false,
+      "encrypted": true
     }
   ]
 }

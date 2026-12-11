@@ -513,3 +513,11 @@ verifies both encrypted Recovery Environment binding (including a live
 `luks,discard,x-initrd.attach`) and `storage.encrypted-trim` (LUKS2 root and
 swap `allow_discards`, non-zero sysfs discard limits, Btrfs `discard=async`,
 `fstrim.timer`, real `fstrim -v /` and `fstrim -av`, and disabled hibernation).
+
+`uefi-nosb-offline-ext4-encrypted` covers the same Pro LUKS2 flow with an
+ext4 root on both architectures. It reuses the same disk password, summary
+assertion, transient LUKS2 unlock, GRUB passphrase unlock, and encrypted
+Recovery Environment binding. The `storage.encrypted-trim` contract runs the
+filesystem-parameterized script, so the ext4 variant drops the Btrfs-specific
+`discard=async` subvolume expectations and verifies `/boot/grub` directly on
+the encrypted root instead of the Btrfs snapshot layout.
