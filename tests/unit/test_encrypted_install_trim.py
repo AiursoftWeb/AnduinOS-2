@@ -16,7 +16,7 @@ from business.install import ScenarioRunner, scenario_check_ids
 from framework.errors import ConfigurationError, ProtocolError
 from framework.grub import unlock_encrypted_grub_root
 from framework.firmware import FirmwareSelection
-from framework.model import Architecture, Firmware, Network, TestMatrix
+from framework.model import Architecture, Filesystem, Firmware, Network, TestMatrix
 from framework.qemu import QemuConfig, QemuVm
 from framework.serial import CommandResult, SerialConsole
 from framework.visual import grub_unlock_prompt_visible
@@ -91,16 +91,25 @@ class _FakeUnlockConsole:
 
 
 class EncryptedInstallAndTrimTests(unittest.TestCase):
-    def test_matrix_contains_dual_arch_encrypted_btrfs_scenario(self):
+    def test_matrix_contains_dual_arch_encrypted_scenarios(self):
         matrix = TestMatrix.load(ROOT / "cases/install.json")
         self.assertTrue(matrix.defaults.disk_password)
         encrypted = [case for case in matrix.scenarios if case.encrypted]
-        self.assertEqual(["uefi-nosb-offline-btrfs-encrypted"], [case.id for case in encrypted])
-        case = encrypted[0]
-        self.assertEqual((Architecture.AMD64, Architecture.ARM64), case.architectures)
-        self.assertIs(Firmware.UEFI_NO_SECURE_BOOT, case.firmware)
-        self.assertTrue(case.pro_entitlement)
-        self.assertTrue(case.snapshots_manager)
+        self.assertEqual(
+            ["uefi-nosb-offline-btrfs-encrypted", "uefi-nosb-offline-ext4-encrypted"],
+            [case.id for case in encrypted],
+        )
+        btrfs_case = encrypted[0]
+        self.assertEqual((Architecture.AMD64, Architecture.ARM64), btrfs_case.architectures)
+        self.assertIs(Firmware.UEFI_NO_SECURE_BOOT, btrfs_case.firmware)
+        self.assertTrue(btrfs_case.pro_entitlement)
+        self.assertTrue(btrfs_case.snapshots_manager)
+        ext4_case = encrypted[1]
+        self.assertEqual((Architecture.AMD64, Architecture.ARM64), ext4_case.architectures)
+        self.assertIs(Firmware.UEFI_NO_SECURE_BOOT, ext4_case.firmware)
+        self.assertIs(Filesystem.EXT4, ext4_case.filesystem)
+        self.assertTrue(ext4_case.pro_entitlement)
+        self.assertFalse(ext4_case.snapshots_manager)
 
     def test_matrix_rejects_invalid_encrypted_scenario_combinations(self):
         raw = json.loads((ROOT / "cases/install.json").read_text(encoding="utf-8"))
