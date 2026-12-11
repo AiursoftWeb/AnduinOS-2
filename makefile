@@ -58,6 +58,11 @@ bootstrap:
 	  echo "Error: Unsupported OS — only Ubuntu, Debian, Tuxedo or AnduinOS allowed"; \
 	  exit 1; \
 	fi
+	@if [ ! -d /run/systemd/system ]; then \
+	  echo "Error: /run/systemd/system is missing; build machine must boot systemd."; \
+	  echo "APKG AutoEnable=\"true\" packages skip unit enablement without /run/systemd/system."; \
+	  exit 1; \
+	fi
 	@host=$$(lsb_release -cs); \
 	target=$$(grep -oP 'export TARGET_UBUNTU_VERSION="\K[^"]+' args.sh); \
 	if [ "$$host" != "$$target" ]; then \

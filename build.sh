@@ -137,6 +137,11 @@ function mount_folders() {
     sudo mount --bind /run new_building_os/run
     judge "Mount /dev /run"
 
+    if [ ! -d new_building_os/run/systemd/system ]; then
+        print_error "Chroot /run/systemd/system is missing; build on a systemd-booted host so APKG AutoEnable units are enabled."
+        exit 1
+    fi
+
     print_ok "Mounting /proc /sys /dev/pts within chroot..."
     sudo chroot new_building_os mount none -t proc /proc
     sudo chroot new_building_os mount none -t sysfs /sys
