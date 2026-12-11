@@ -436,9 +436,10 @@ def configure_manual_small_disk(config: dict[str, object], evidence: Path) -> No
 
     # 1 GiB ESP + 21 GiB Root container; Swap and optional RE are carved
     # from the planned Root on the unified disk-layout page.
+    from .coexistence import add_partition_with_size
+    known_rows: set[str] = set()
     for size_mib in (1024, 21 * 1024):
-        set_numeric_value("partition_size", size_mib)
-        click_button("add_partition")
+        add_partition_with_size(size_mib, known_rows=known_rows)
     find("next", timeout=30, require_enabled=True)
     click("next")
     find("capacity_minimum", timeout=30)

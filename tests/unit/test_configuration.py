@@ -30,10 +30,14 @@ class MatrixTests(unittest.TestCase):
         helper = core.split("def click_button", 1)[1].split(
             "def click_exact_name", 1
         )[0]
+        coexistence = (ROOT / "assertions/guest/ui/coexistence.py").read_text(
+            encoding="utf-8"
+        )
         self.assertIn('role(node) != "button"', helper)
         self.assertIn('actions.index("click")', helper)
-        self.assertIn('click_button("add_partition")', installer)
+        self.assertIn('click_button("add_partition")', coexistence)
         self.assertNotIn('click("add_partition")', installer)
+        self.assertNotIn('click("add_partition")', coexistence)
         self.assertIn('click_button("install")', installer)
         self.assertNotIn('click("install")', installer)
         self.assertIn('request_dialog_focused_activation(', installer)

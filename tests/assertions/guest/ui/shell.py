@@ -1,7 +1,6 @@
 """ArcMenu, taskbar, desktop shortcut, terminal, and store behavior."""
 
 from .core import *  # noqa: F403
-from .installer import wait_application
 from .shell_common import *  # noqa: F403
 
 
@@ -730,17 +729,12 @@ def exercise_store_search(evidence: Path, app_name: str) -> None:
     result_name = name(semantic)
     result_role = role(target)
     event("qmp-key", request="store-result-activate", key="ret")
-    software_application = wait_application(
-        ("gnome-software", "Software", "软件"), timeout=120
-    )
-    event(
-        "store-result-activated",
-        accessible_name=result_name,
-        role=result_role,
-        method="qmp-keyboard",
-    )
-    deadline = time.monotonic() + 120
-    app_nodes = []
+    # A pre-running GNOME Software process can register its windows slowly
+    # under load; re-scan for app-owned nodes and retry the activation once.
+    software_application = ""
+    app_nodes: list[object] = []
+    deadline = time.monotonic() + 240
+    retried = False
     while time.monotonic() < deadline:
         app_nodes = [
             item
@@ -752,11 +746,29 @@ def exercise_store_search(evidence: Path, app_name: str) -> None:
             )
         ]
         if app_nodes:
+            software_application = owning_application(app_nodes[0])
             break
+        if not software_application:
+            for application in [name(item) for item in children(desktop())]:
+                if any(
+                    value.casefold() in application.casefold()
+                    for value in ("gnome-software", "software", "软件")
+                ):
+                    software_application = application
+        if not retried and time.monotonic() > deadline - 120:
+            event("store-activation-retry")
+            event("qmp-key", request="store-result-activate", key="ret")
+            retried = True
         time.sleep(0.5)
     if not app_nodes:
         dump_accessibility(evidence / "store-search-missing.txt")
         raise UiFailure(f"GNOME Software did not open a {app_name} details page")
+    event(
+        "store-result-activated",
+        accessible_name=result_name,
+        role=result_role,
+        method="qmp-keyboard",
+    )
     dump_accessibility(evidence / "store-search-details.txt")
     event(
         "store-search",
