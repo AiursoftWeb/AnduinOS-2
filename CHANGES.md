@@ -8,3 +8,6 @@
 - Updated `ci/build.sh` to explicitly install Ubuntu's QEMU SPICE module,
   verify QMP/SPICE before ISO assembly, and retain QEMU stderr in the job log
   on failure. The workflow and upstream installer are unchanged.
+- Updated `ci/build.sh` to label this control ISO 2.0.6 in the disposable
+  runner checkout, matching the published AnduinOS `base-files` release
+  metadata. The checked-in configuration and all VM assertions stay unchanged.

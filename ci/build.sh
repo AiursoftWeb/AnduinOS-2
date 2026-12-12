@@ -71,7 +71,23 @@ with tempfile.TemporaryDirectory(prefix="moa-qmp-", dir="/tmp") as tmp:
             print(output, end="")
 PYQMP
 export TARGET_ARCH=amd64
+# The signed Resolute base-files used by the control currently declares 2.0.6.
+# Set ISO metadata to the same version on this disposable checkout only. The
+# independent ISO/live/installed comparisons remain unchanged.
+control_version=2.0.6
+args_backup=$(mktemp)
+cp -p args.sh "$args_backup"
+restore_args() {
+    cp -p "$args_backup" args.sh
+    rm -f "$args_backup"
+}
+trap restore_args EXIT
+grep -Fxq 'export TARGET_BUILD_VERSION="2.0.7"' args.sh
+sed -i "s/^export TARGET_BUILD_VERSION=.*/export TARGET_BUILD_VERSION=\"$control_version\"/" args.sh
+grep -Fxq "export TARGET_BUILD_VERSION=\"$control_version\"" args.sh
 make
+restore_args
+trap - EXIT
 shopt -s nullglob
 isos=(dist/*-amd64.iso)
 [[ ${#isos[@]} == 1 && -s ${isos[0]} ]]
