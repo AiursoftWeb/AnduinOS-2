@@ -11,3 +11,6 @@
 - Updated `ci/build.sh` to label this control ISO 2.0.6 in the disposable
   runner checkout, matching the published AnduinOS `base-files` release
   metadata. The checked-in configuration and all VM assertions stay unchanged.
+- Added `ci/installer-diagnostics.py` and called it from `ci/build.sh` on
+  failure. It exposes the existing structured installer UI driver error in
+  the job log when a later guest journal tail hides it. No test is relaxed.

@@ -102,6 +102,10 @@ finish() {
             printf '\n--- %s ---\n' "$log"
             tail -n 80 "$log"
         done < <(find test-results/installer-control -type f -name 'qemu-*.log' -print0)
+        # The summary keeps only the tail of the driver output and can lose
+        # the actual failure behind later journal events. Log only the
+        # structured error type and message, not the full guest transcript.
+        python3 ci/installer-diagnostics.py test-results/installer-control || true
     fi
     python3 tests/run.py clean-disks --root test-results || true
     return "$rc"
