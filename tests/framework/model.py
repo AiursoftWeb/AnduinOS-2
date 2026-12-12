@@ -123,6 +123,7 @@ class Scenario:
     boot_entry_loss: bool = False
     pro_entitlement: bool = True
     encrypted: bool = False
+    intel_media: bool = False
 
     def supports(self, architecture: Architecture) -> bool:
         return architecture in self.architectures
@@ -248,7 +249,7 @@ def _load_scenario(value: object) -> Scenario:
         "snapshots_manager",
         "mok_enrollment",
     }
-    optional = {"live_region", "storage_mode", "disk_gib", "boot_entry_loss", "pro_entitlement", "encrypted"}
+    optional = {"live_region", "storage_mode", "disk_gib", "boot_entry_loss", "pro_entitlement", "encrypted", "intel_media"}
     if not required <= set(value) or not set(value) <= required | optional:
         raise ConfigurationError("A test case has an invalid shape")
     identifier = value["id"]
@@ -292,6 +293,13 @@ def _load_scenario(value: object) -> Scenario:
         raise ConfigurationError(
             f"{identifier}: non-Internet case enables downloads"
         )
+    intel_media = value.get("intel_media", False)
+    if type(intel_media) is not bool:
+        raise ConfigurationError(f"{identifier}: intel_media must be boolean")
+    if intel_media and (
+        architectures != (Architecture.AMD64,) or network is not Network.ONLINE or value["online_features"]
+    ):
+        raise ConfigurationError(f"{identifier}: Intel media requires an online amd64 drivers-only case")
     if value["rime"] and network is not Network.ONLINE:
         raise ConfigurationError(
             f"{identifier}: non-Internet case enables Rime download"
@@ -379,6 +387,7 @@ def _load_scenario(value: object) -> Scenario:
         boot_entry_loss=boot_entry_loss,
         pro_entitlement=pro_entitlement,
         encrypted=encrypted,
+        intel_media=intel_media,
     )
 
 

@@ -55,6 +55,8 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
         checks.insert(0, "windows.oracle-baseline")
     if scenario.network is Network.OFFLINE:
         checks.insert(checks.index("live-boot") + 1, "live.offline-no-notifications")
+    if getattr(scenario, "intel_media", False):
+        checks.insert(checks.index("installer-ui"), "live.intel-graphics-fixture")
     if scenario.firmware.is_uefi:
         checks.append("boot.uefi-vendor-registration")
     if scenario.boot_entry_loss:
@@ -88,6 +90,8 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
         checks.insert(checks.index("factory-recovery-baselines") + 1, "storage.encrypted-trim")
     if scenario.network is Network.ONLINE:
         checks.insert(checks.index("factory-recovery-baselines") + 1, "apt.test-mirror")
+    if getattr(scenario, "intel_media", False):
+        checks.insert(checks.index("installed.system-release") + 1, "packages.intel-media")
     if scenario.mok_enrollment:
         checks.append("secure-boot.first-boot-green")
     if scenario.desktop_contracts:

@@ -141,6 +141,9 @@ class InstallationPhases:
             with self._check(scenario, "coexistence.package-versions"):
                 self._assert_coexistence_versions(vm, artifacts,
                     ext4_shrink=scenario.storage_mode is StorageMode.COEXISTENCE_EXT4_SHRINK)
+        if getattr(scenario, "intel_media", False):
+            with self._check(scenario, "live.intel-graphics-fixture"):
+                self._prepare_intel_graphics_fixture(vm, artifacts)
         with self._check(scenario, "installer-ui"):
             self._run_installer_driver(
                 vm,
@@ -294,6 +297,25 @@ printf 'mode=persistent-second-boot\nsentinel=survived\ndevice=%s\nupperdir=%s\n
             result.stdout + "\n", encoding="utf-8"
         )
 
+    def _prepare_intel_graphics_fixture(self, vm: QemuVm, artifacts: Path) -> None:
+        assert vm.serial is not None
+        result = vm.serial.run(r"""
+set -euo pipefail
+pci=/sys/bus/pci/devices/0000:00:02.0
+grep -Eq '^0x03' "$pci/class"
+test "$(cat "$pci/vendor")" = 0x1af4
+for package in intel-media-va-driver-non-free libmfx-gen1.2; do
+    status=$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null || true)
+    test "$status" != installed
+done
+# Override the installer PCI probe, leaving the kernel's virtio device and modalias intact.
+printf '0x8086\n' >/run/anduinos-acceptance-intel-vendor
+mount --bind /run/anduinos-acceptance-intel-vendor "$pci/vendor"
+test "$(cat "$pci/vendor")" = 0x8086
+printf 'address=0000:00:02.0\nvendor=%s\nclass=%s\n' "$(cat "$pci/vendor")" "$(cat "$pci/class")"
+""")
+        (artifacts / "live-intel-graphics-fixture.txt").write_text(result.stdout + "\n", encoding="utf-8")
+
     def _run_installer_driver(
         self,
         vm: QemuVm,
@@ -390,7 +412,8 @@ printf 'mode=persistent-second-boot\nsentinel=survived\ndevice=%s\nupperdir=%s\n
             raise TestFailure(
                 f"Installer did not expose its executor output: {error}"
             ) from error
-        _validate_installer_output(output, scenario.online_features)
+        driver_flow = scenario.online_features or getattr(scenario, "intel_media", False)
+        _validate_installer_output(output, driver_flow)
         if wifi_lab is not None:
             if wifi_state is None:
                 raise TestFailure("Wi-Fi installer run has no live radio state")
@@ -399,7 +422,7 @@ printf 'mode=persistent-second-boot\nsentinel=survived\ndevice=%s\nupperdir=%s\n
                 wifi_state,
                 artifacts / "live-wifi-profile.txt",
             )
-        if scenario.online_features:
+        if driver_flow:
             driver_result = vm.serial.run(
                 r"""
 set -euo pipefail
@@ -490,6 +513,18 @@ fi
                 vm.serial, artifacts, version=self.inspection.version,
                 codename=self.inspection.codename, phase="installed",
             )
+        if getattr(scenario, "intel_media", False):
+            with self._check(scenario, "packages.intel-media"):
+                result = vm.serial.run(r"""
+set -euo pipefail
+for package in intel-media-va-driver-non-free libmfx-gen1.2; do
+    test "$(dpkg-query -W -f='${db:Status-Status}' "$package")" = installed
+    dpkg-query -W "$package"
+done
+""")
+                (artifacts / "installed-intel-media-packages.txt").write_text(
+                    result.stdout + "\n", encoding="utf-8"
+                )
         self._assert_installed_release_contracts(vm, scenario, artifacts)
         with self._check(scenario, "factory-recovery-baselines"):
             self.status(

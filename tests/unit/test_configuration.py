@@ -46,10 +46,10 @@ class MatrixTests(unittest.TestCase):
         self.assertIn('"installer-confirm-installation",', installer)
         self.assertNotIn('click("confirm", timeout=180)', installer)
 
-    def test_matrix_has_the_intended_twenty_one_unique_scenarios(self):
+    def test_matrix_has_the_intended_twenty_two_unique_scenarios(self):
         matrix = TestMatrix.load(ROOT / "cases/install.json")
-        self.assertEqual(21, len(matrix.scenarios))
-        self.assertEqual(21, len({item.id for item in matrix.scenarios}))
+        self.assertEqual(22, len(matrix.scenarios))
+        self.assertEqual(22, len({item.id for item in matrix.scenarios}))
         self.assertEqual(
             {
                 "bios-offline-btrfs",
@@ -67,6 +67,7 @@ class MatrixTests(unittest.TestCase):
                 "uefi-nosb-offline-ext4-encrypted",
                 "uefi-nosb-online-btrfs-ssh-enabled",
                 "uefi-nosb-online-btrfs-ssh-toggle",
+                "uefi-nosb-online-btrfs-intel-media",
                 "uefi-nosb-online-btrfs-japanese-live-chinese-rime",
                 "uefi-nosb-offline-ext4",
                 "uefi-nosb-wifi-btrfs",
@@ -76,7 +77,7 @@ class MatrixTests(unittest.TestCase):
             },
             {item.id for item in matrix.scenarios},
         )
-        self.assertEqual(21, len(matrix.select(Architecture.AMD64)))
+        self.assertEqual(22, len(matrix.select(Architecture.AMD64)))
         self.assertEqual(18, len(matrix.select(Architecture.ARM64)))
 
         scenarios = matrix.scenarios
@@ -95,6 +96,10 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(1, sum(item.passwordless_sudo for item in scenarios))
         self.assertEqual(1, sum(item.automatic_login for item in scenarios))
         self.assertEqual(1, sum(item.desktop_contracts for item in scenarios))
+        intel_case, = [item for item in scenarios if item.intel_media]
+        self.assertEqual((Architecture.AMD64,), intel_case.architectures)
+        self.assertIs(intel_case.network, Network.ONLINE)
+        self.assertFalse(intel_case.online_features)
         small = next(item for item in scenarios if item.storage_mode is StorageMode.MANUAL_SMALL_DISK)
         self.assertEqual(23, small.disk_gib)
         persistent = [
@@ -170,7 +175,10 @@ class MatrixTests(unittest.TestCase):
         registry = FeatureSuiteRegistry.load(ROOT / "cases/desktop.json", matrix)
         amd = {case.id for case in matrix.select(Architecture.AMD64)}
         arm = {case.id for case in matrix.select(Architecture.ARM64)}
-        self.assertEqual({case.id for case in matrix.scenarios if case.firmware is Firmware.BIOS}, amd - arm)
+        self.assertEqual(
+            {case.id for case in matrix.scenarios if case.firmware is Firmware.BIOS or case.intel_media},
+            amd - arm,
+        )
         self.assertFalse(arm - amd)
         for suite in registry.suites:
             if suite.id == "public-spotify":

@@ -112,6 +112,26 @@
       "mok_enrollment": false
     },
     {
+      "id": "uefi-nosb-online-btrfs-intel-media",
+      "architectures": [
+        "amd64"
+      ],
+      "firmware": "uefi-nosb",
+      "network": "online",
+      "filesystem": "btrfs",
+      "live_mode": "temporary",
+      "rime": false,
+      "online_features": false,
+      "intel_media": true,
+      "pro_entitlement": false,
+      "ssh": "disabled",
+      "passwordless_sudo": false,
+      "automatic_login": false,
+      "desktop_contracts": false,
+      "snapshots_manager": true,
+      "mok_enrollment": false
+    },
+    {
       "id": "uefi-nosb-online-btrfs-ssh-toggle",
       "architectures": [
         "amd64",

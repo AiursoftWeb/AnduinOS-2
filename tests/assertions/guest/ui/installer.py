@@ -71,18 +71,23 @@ def assert_summary_plan(config: dict[str, object]) -> None:
             )
         else:
             require("Install input method: do not install", "安装输入法: 不安装")
-        require("System updates: download and install", "系统更新: 下载并安装")
-        if bool(config["online_features"]):
+        if config.get("intel_media"):
+            require("System updates: do not install", "系统更新: 不安装")
+        else:
+            require("System updates: download and install", "系统更新: 下载并安装")
+        if bool(config["online_features"]) or bool(config.get("intel_media")):
             require(
                 "Third-party drivers: detect and install",
                 "第三方驱动程序: 检测并安装",
             )
+        else:
+            require("Third-party drivers: do not install", "第三方驱动程序: 不安装")
+        if bool(config["online_features"]):
             require(
                 "Extended multimedia formats: download and install",
                 "扩展多媒体格式: 下载并安装",
             )
         else:
-            require("Third-party drivers: do not install", "第三方驱动程序: 不安装")
             require(
                 "Extended multimedia formats: do not install",
                 "扩展多媒体格式: 不安装",
@@ -755,11 +760,15 @@ def install(config: dict[str, object], evidence: Path) -> None:
     if not online:
         find("offline_input")
     assert_toggle("updates", sensitive=online, active=online)
-    if online and bool(config["online_features"]):
+    if online and config.get("intel_media"):
+        set_toggle("updates", False)
+    if online and (bool(config["online_features"]) or bool(config.get("intel_media"))):
         set_toggle("drivers", True)
-        set_toggle("multimedia", True)
     else:
         assert_toggle("drivers", sensitive=online, active=False)
+    if online and bool(config["online_features"]):
+        set_toggle("multimedia", True)
+    else:
         assert_toggle("multimedia", sensitive=online, active=False)
     if not online:
         find("offline_base")
@@ -930,8 +939,10 @@ def install(config: dict[str, object], evidence: Path) -> None:
             output = save_executor_output()
             if "Traceback (most recent call last)" in output:
                 raise UiFailure("Installer output contains a Python traceback")
-            if bool(config["online_features"]):
+            if bool(config["online_features"]) or bool(config.get("intel_media")):
                 assert_step_completed("driver_step")
+            if bool(config.get("intel_media")):
+                assert_step_completed("intel_media_step")
             if network == "wifi":
                 assert_step_completed("wifi_migration")
             # Match the old tab exactly: a fuzzy "Complete" lookup also
