@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+pkg=moalgebry-branding
+path=/usr/share/pixmaps/ubuntu-logo.svg
+original="$path.moalgebry-original"
+replacement=moalgebry-logo.svg
+owner=$(dpkg-divert --listpackage "$path")
+case "$owner" in
+    '')
+        if [ -e "$original" ] || [ -L "$original" ]; then
+            echo "Cannot reserve $original: an existing file uses it." >&2
+            exit 1
+        fi
+        dpkg-divert --package "$pkg" --divert "$original" --rename --add "$path"
+        ;;
+    "$pkg")
+        [ "$(dpkg-divert --truename "$path")" = "$original" ] || exit 1
+        ;;
+    *)
+        echo "Cannot replace $path: diversion belongs to $owner." >&2
+        exit 1
+        ;;
+esac
+if [ -L "$path" ] && [ "$(readlink "$path")" = "$replacement" ]; then
+    exit 0
+fi
+# Do not overwrite an administrator's replacement.
+ln -s "$replacement" "$path"
