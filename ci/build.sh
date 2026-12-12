@@ -92,6 +92,10 @@ shopt -s nullglob
 isos=(dist/*-amd64.iso)
 [[ ${#isos[@]} == 1 && -s ${isos[0]} ]]
 sha256sum "${isos[0]}"
+# Use the pinned package's upstream BIOS navigation only on the control VM.
+# The source tree and default acceptance remain unchanged.
+python3 ci/match-control-driver.py image/LiveOS/filesystem.manifest \
+    tests/assertions/guest/ui/installer.py
 # Free build space before creating guest disks; leave the ISO in dist/.
 make clean
 mkdir -p test-results

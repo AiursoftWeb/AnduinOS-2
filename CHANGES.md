@@ -14,3 +14,8 @@
 - Added `ci/installer-diagnostics.py` and called it from `ci/build.sh` on
   failure. It exposes the existing structured installer UI driver error in
   the job log when a later guest journal tail hides it. No test is relaxed.
+- Added `ci/match-control-driver.py` and called it from the control runner.
+  For the exact published 2.1.0-25 installer, it uses the historical BIOS
+  navigation in the disposable checkout. The later UEFI recommendation page
+  does not exist in that installer. Keyboard, actual installation, and boot
+  checks are retained; no installer or tracked test code was changed.
