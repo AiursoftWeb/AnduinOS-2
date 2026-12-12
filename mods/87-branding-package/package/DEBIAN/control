@@ -1,0 +1,10 @@
+Package: moalgebry-branding
+Version: 0.1.0
+Architecture: all
+Maintainer: Moalgebry OS maintainers
+Section: admin
+Priority: optional
+Depends: base-files
+Description: Moalgebry system emblem and icons
+ Installs the Moalgebry system emblem without changing distribution
+ identity, themes, or the package that provides the original artwork.

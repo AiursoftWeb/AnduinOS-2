@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+[ "$1" = remove ] || exit 0
+pkg=moalgebry-branding
+path=/usr/share/pixmaps/ubuntu-logo.svg
+original="$path.moalgebry-original"
+[ "$(dpkg-divert --listpackage "$path")" = "$pkg" ] || exit 0
+[ "$(dpkg-divert --truename "$path")" = "$original" ] || exit 1
+if [ -L "$path" ] && [ "$(readlink "$path")" = moalgebry-logo.svg ]; then
+    rm -- "$path"
+elif [ -e "$path" ] || [ -L "$path" ]; then
+    echo "Cannot restore original emblem: a different file occupies $path." >&2
+    exit 1
+fi
+dpkg-divert --package "$pkg" --divert "$original" --rename --remove "$path"
