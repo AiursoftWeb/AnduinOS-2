@@ -92,7 +92,7 @@ class MatrixTests(unittest.TestCase):
         self.assertEqual(13, sum(item.network is Network.OFFLINE for item in scenarios))
         self.assertEqual(2, sum(item.encrypted for item in scenarios))
         self.assertEqual(1, sum(item.network is Network.WIFI for item in scenarios))
-        self.assertEqual(4, sum(item.rime for item in scenarios))
+        self.assertEqual(5, sum(item.rime for item in scenarios))
         self.assertEqual(1, sum(item.passwordless_sudo for item in scenarios))
         self.assertEqual(1, sum(item.automatic_login for item in scenarios))
         self.assertEqual(1, sum(item.desktop_contracts for item in scenarios))

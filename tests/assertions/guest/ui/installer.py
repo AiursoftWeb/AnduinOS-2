@@ -71,10 +71,7 @@ def assert_summary_plan(config: dict[str, object]) -> None:
             )
         else:
             require("Install input method: do not install", "安装输入法: 不安装")
-        if config.get("intel_media"):
-            require("System updates: do not install", "系统更新: 不安装")
-        else:
-            require("System updates: download and install", "系统更新: 下载并安装")
+        require("System updates: download and install", "系统更新: 下载并安装")
         if bool(config["online_features"]) or bool(config.get("intel_media")):
             require(
                 "Third-party drivers: detect and install",
@@ -760,8 +757,6 @@ def install(config: dict[str, object], evidence: Path) -> None:
     if not online:
         find("offline_input")
     assert_toggle("updates", sensitive=online, active=online)
-    if online and config.get("intel_media"):
-        set_toggle("updates", False)
     if online and (bool(config["online_features"]) or bool(config.get("intel_media"))):
         set_toggle("drivers", True)
     else:

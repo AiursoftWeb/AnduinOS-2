@@ -120,7 +120,7 @@
       "network": "online",
       "filesystem": "btrfs",
       "live_mode": "temporary",
-      "rime": false,
+      "rime": true,
       "online_features": false,
       "intel_media": true,
       "pro_entitlement": false,
