@@ -19,3 +19,10 @@ for path in sorted(root.rglob('atspi-events.jsonl')):
             count += 1
 if not count:
     print('Installer UI driver emitted no readable structured failure event.')
+
+# The driver saves its actual accessibility tree before it raises the
+# missing-target error. Expose only this screen (the guest has synthetic disks).
+for path in sorted(root.rglob('disk-page.txt')):
+    print('Installer disk screen:')
+    for line in path.read_text(encoding='utf-8', errors='replace').splitlines()[:80]:
+        print('  ' + json.dumps(line[:400], ensure_ascii=True))

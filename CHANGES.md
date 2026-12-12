@@ -19,3 +19,5 @@
   navigation in the disposable checkout. The later UEFI recommendation page
   does not exist in that installer. Keyboard, actual installation, and boot
   checks are retained; no installer or tracked test code was changed.
+- Diagnostic output now includes the virtual guest's disk-selection
+  accessibility snapshot on failure; selection and checks are unchanged.
