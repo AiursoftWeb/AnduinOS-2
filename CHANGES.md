@@ -5,3 +5,6 @@
 - Added `ci/build.sh`, a test-only script that builds the upstream ISO on
   a disposable runner and attempts the ordinary amd64 offline Btrfs install
   using the existing QEMU harness. No installer, source, or package logic changed.
+- Updated `ci/build.sh` to explicitly install Ubuntu's QEMU SPICE module,
+  verify QMP/SPICE before ISO assembly, and retain QEMU stderr in the job log
+  on failure. The workflow and upstream installer are unchanged.

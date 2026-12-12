@@ -24,7 +24,7 @@ sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends lsb-release locales \
     python3-gi gir1.2-atspi-2.0 python3-pil qemu-system-x86 qemu-system-gui \
-    qemu-utils openssh-client xvfb xdotool virt-viewer dbus-daemon acl gir1.2-spiceclientglib-2.0
+    qemu-system-modules-spice qemu-utils openssh-client xvfb xdotool virt-viewer dbus-daemon acl gir1.2-spiceclientglib-2.0
 sudo locale-gen en_US.UTF-8
 [[ $(lsb_release -cs) == resolute ]]
 df -h .
@@ -36,6 +36,40 @@ if [[ -r /dev/kvm && -w /dev/kvm ]]; then
 else
     echo 'KVM is unavailable. The upstream QEMU harness will use slower TCG.'
 fi
+# Check a real QMP greeting with the same SPICE backend before assembling the ISO.
+python3 - <<'PYQMP'
+import os, socket, subprocess, tempfile, time
+accel = "kvm" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "tcg"
+with tempfile.TemporaryDirectory(prefix="moa-qmp-", dir="/tmp") as tmp:
+    qmp, spice = f"{tmp}/qmp.sock", f"{tmp}/spice.sock"
+    cmd = ["qemu-system-x86_64", "-nodefaults", "-machine", "q35", "-accel", accel,
+           "-m", "256", "-display", "none", "-S", "-qmp", f"unix:{qmp},server=on,wait=off",
+           "-spice", f"unix=on,addr={spice},disable-ticketing=on",
+           "-chardev", "spicevmc,id=vdagent,name=vdagent", "-device", "virtio-serial-pci",
+           "-device", "virtserialport,chardev=vdagent,name=com.redhat.spice.0"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        deadline = time.monotonic() + 10
+        while proc.poll() is None and not os.path.exists(qmp) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(3)
+            conn.connect(qmp)
+            with conn.makefile("rb") as stream:
+                if b'"QMP"' not in stream.readline():
+                    raise RuntimeError("QEMU did not return its QMP greeting")
+        print(f"QMP/SPICE smoke check passed with {accel}")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            output = proc.communicate(timeout=5)[0]
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            output = proc.communicate()[0]
+        if output:
+            print(output, end="")
+PYQMP
 export TARGET_ARCH=amd64
 make
 shopt -s nullglob
@@ -45,6 +79,17 @@ sha256sum "${isos[0]}"
 # Free build space before creating guest disks; leave the ISO in dist/.
 make clean
 mkdir -p test-results
-trap 'python3 tests/run.py clean-disks --root test-results || true' EXIT
+finish() {
+    local rc=$?
+    if (( rc != 0 )) && [[ -d test-results/installer-control ]]; then
+        while IFS= read -r -d '' log; do
+            printf '\n--- %s ---\n' "$log"
+            tail -n 80 "$log"
+        done < <(find test-results/installer-control -type f -name 'qemu-*.log' -print0)
+    fi
+    python3 tests/run.py clean-disks --root test-results || true
+    return "$rc"
+}
+trap finish EXIT
 python3 tests/run.py --iso "${isos[0]}" --arch amd64 \
     --case bios-offline-btrfs --no-tui --artifacts test-results/installer-control 2>&1 | tee test-results/installer-control.log
