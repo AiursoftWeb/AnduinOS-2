@@ -26,3 +26,15 @@ New files:
 - `mods/87-branding-package/package/usr/share/icons/hicolor/64x64/apps/moalgebry.png`: 64px icon.
 - `mods/87-branding-package/package/usr/share/icons/hicolor/128x128/apps/moalgebry.png`: 128px icon.
 - `mods/87-branding-package/package/usr/share/icons/hicolor/256x256/apps/moalgebry.png`: 256px icon.
+
+## 2026-12-12: complete icon size set
+
+At 16, 22 and 24 px, a slightly heavier stroke keeps the small icon readable.
+All other raster sizes use the approved drawing without any stroke changes.
+The system emblem SVG and the package's install/remove behavior are unchanged.
+
+Updated PNGs: 16, 32, 48, 64, 128, 256 px. Added PNGs: 22, 24, 96,
+192, 512, 1024 px. Each is at
+`mods/87-branding-package/package/usr/share/icons/hicolor/<size>x<size>/apps/moalgebry.png`.
+Added `mods/87-branding-package/package/usr/share/icons/hicolor/512x512@2/apps/moalgebry.png`,
+a symlink to the 1024 px PNG for the standard hicolor 2x directory.
