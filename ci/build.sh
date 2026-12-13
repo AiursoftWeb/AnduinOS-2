@@ -104,12 +104,15 @@ for variant in control replacement; do
     python3 ci/declare-community-edition.py
     python3 ci/disk-diagnostics.py
     python3 ci/match-control-driver.py "$variant" image/LiveOS/filesystem.manifest tests/assertions/guest/ui/installer.py
+    capture_env=()
     if [[ $variant == replacement ]]; then
         # Screenshot hooks exist only in this disposable checkout.
         python3 ci/add-screenshots.py
+        python3 ci/desktop-capture.py
+        capture_env=(CI_DESKTOP_CAPTURE=1)
     fi
     make clean
-    if python3 tests/run.py --iso "${isos[0]}" --arch amd64 \
+    if env "${capture_env[@]}" python3 tests/run.py --iso "${isos[0]}" --arch amd64 \
         --case bios-offline-btrfs --no-tui --artifacts "test-results/installer-$variant" 2>&1 | tee "test-results/$variant.log"; then
         echo "$variant full acceptance passed"
     else
