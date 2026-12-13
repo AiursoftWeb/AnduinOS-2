@@ -2,28 +2,44 @@
 set -eu
 [ "$1" = configure ] || exit 0
 pkg=moalgebry-branding
-path=/usr/share/pixmaps/ubuntu-logo.svg
-original="$path.moalgebry-original"
-replacement=moalgebry-logo.svg
-owner=$(dpkg-divert --listpackage "$path")
-case "$owner" in
-    '')
-        if [ -e "$original" ] || [ -L "$original" ]; then
-            echo "Cannot reserve $original: an existing file uses it." >&2
+
+divert() {
+    path=$1
+    replacement=$2
+    original="$path.moalgebry-original"
+    if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+        return 0
+    fi
+    owner=$(dpkg-divert --listpackage "$path")
+    case "$owner" in
+        '')
+            if [ -e "$original" ] || [ -L "$original" ]; then
+                echo "Cannot reserve $original: an existing file uses it." >&2
+                exit 1
+            fi
+            dpkg-divert --package "$pkg" --divert "$original" --rename --add "$path"
+            ;;
+        "$pkg")
+            [ "$(dpkg-divert --truename "$path")" = "$original" ] || exit 1
+            ;;
+        *)
+            echo "Cannot replace $path: diversion belongs to $owner." >&2
             exit 1
-        fi
-        dpkg-divert --package "$pkg" --divert "$original" --rename --add "$path"
-        ;;
-    "$pkg")
-        [ "$(dpkg-divert --truename "$path")" = "$original" ] || exit 1
-        ;;
-    *)
-        echo "Cannot replace $path: diversion belongs to $owner." >&2
-        exit 1
-        ;;
-esac
-if [ -L "$path" ] && [ "$(readlink "$path")" = "$replacement" ]; then
-    exit 0
-fi
-# Do not overwrite an administrator's replacement.
-ln -s "$replacement" "$path"
+            ;;
+    esac
+    if [ -L "$path" ] && [ "$(readlink "$path")" = "$replacement" ]; then
+        return 0
+    fi
+    # Do not overwrite an administrator's replacement.
+    ln -s "$replacement" "$path"
+}
+
+# Desktop launcher emblem (ArcMenu start button).
+divert /usr/share/gnome-shell/extensions/arcmenu@arcmenu.com/icons/anduinos-logo.svg \
+    /usr/share/pixmaps/moalgebry-arcmenu-logo.svg
+# Login screen emblem and wordmark.
+divert /usr/share/pixmaps/anduinos_text_smaller.png \
+    /usr/share/pixmaps/moalgebry-greeter-logo.png
+# Generic system emblem, if anything draws it.
+divert /usr/share/pixmaps/ubuntu-logo.svg \
+    /usr/share/pixmaps/moalgebry-logo.svg
