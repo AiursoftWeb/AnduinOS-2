@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Stage 1 control run: build the unchanged upstream installer and install to a
-# disposable QEMU disk. This does not qualify the replacement package.
+# Stage 1: run control and replacement on different disposable QEMU disks.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export PATH=/usr/bin:/bin:$PATH
@@ -22,7 +21,7 @@ sudo -n true
 # Reclaim unused SDKs only on the disposable hosted VM.
 sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends lsb-release locales \
+sudo apt-get install -y --no-install-recommends lsb-release locales gettext \
     python3-gi gir1.2-atspi-2.0 python3-pil qemu-system-x86 qemu-system-gui \
     qemu-system-modules-spice qemu-utils openssh-client xvfb xdotool virt-viewer dbus-daemon acl gir1.2-spiceclientglib-2.0
 sudo locale-gen en_US.UTF-8
@@ -85,35 +84,35 @@ trap restore_args EXIT
 grep -Fxq 'export TARGET_BUILD_VERSION="2.0.7"' args.sh
 sed -i "s/^export TARGET_BUILD_VERSION=.*/export TARGET_BUILD_VERSION=\"$control_version\"/" args.sh
 grep -Fxq "export TARGET_BUILD_VERSION=\"$control_version\"" args.sh
-make
-restore_args
-trap - EXIT
-shopt -s nullglob
-isos=(dist/*-amd64.iso)
-[[ ${#isos[@]} == 1 && -s ${isos[0]} ]]
-sha256sum "${isos[0]}"
-# Use the pinned package's upstream BIOS navigation only on the control VM.
-# The source tree and default acceptance remain unchanged.
-python3 ci/match-control-driver.py image/LiveOS/filesystem.manifest \
-    tests/assertions/guest/ui/installer.py
-# Free build space before creating guest disks; leave the ISO in dist/.
-make clean
-mkdir -p test-results
-finish() {
-    local rc=$?
-    if (( rc != 0 )) && [[ -d test-results/installer-control ]]; then
+bash ci/prepare-pair.sh
+# Stage 1 covers the installer package only: both variants share identical
+# inputs, so the package manifest delta is exactly the installer. The emblem
+# overlay is added in a later stage that also captures the review screenshots.
+failures=0
+for variant in control replacement; do
+    echo "=== $variant installer ==="
+    printf '%s\n' "$variant" > mods/79-ci-installer-pair/variant
+    make
+    shopt -s nullglob
+    isos=(dist/*-amd64.iso)
+    [[ ${#isos[@]} == 1 && -s ${isos[0]} ]]
+    sha256sum "${isos[0]}"
+    mkdir -p test-results
+    git show HEAD:tests/assertions/guest/ui/installer.py > tests/assertions/guest/ui/installer.py
+    python3 ci/match-control-driver.py "$variant" image/LiveOS/filesystem.manifest tests/assertions/guest/ui/installer.py
+    make clean
+    if python3 tests/run.py --iso "${isos[0]}" --arch amd64 \
+        --case bios-offline-btrfs --no-tui --artifacts "test-results/installer-$variant" 2>&1 | tee "test-results/$variant.log"; then
+        echo "$variant full acceptance passed"
+    else
+        failures=$((failures + 1))
+        python3 ci/installer-diagnostics.py "test-results/installer-$variant"
         while IFS= read -r -d '' log; do
             printf '\n--- %s ---\n' "$log"
-            tail -n 80 "$log"
-        done < <(find test-results/installer-control -type f -name 'qemu-*.log' -print0)
-        # The summary keeps only the tail of the driver output and can lose
-        # the actual failure behind later journal events. Log only the
-        # structured error type and message, not the full guest transcript.
-        python3 ci/installer-diagnostics.py test-results/installer-control || true
+            tail -n 40 "$log"
+        done < <(find "test-results/installer-$variant" -name 'qemu-*.log' -print0)
     fi
-    python3 tests/run.py clean-disks --root test-results || true
-    return "$rc"
-}
-trap finish EXIT
-python3 tests/run.py --iso "${isos[0]}" --arch amd64 \
-    --case bios-offline-btrfs --no-tui --artifacts test-results/installer-control 2>&1 | tee test-results/installer-control.log
+    python3 tests/run.py clean-disks --root test-results
+    rm -- "${isos[0]}"
+done
+[[ $failures == 0 ]]

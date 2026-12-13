@@ -1,0 +1,11 @@
+--- a/installer_core/live_cleanup.py
++++ b/installer_core/live_cleanup.py
+@@ -20,6 +20,8 @@
+     "laptop-detect",
+     "gparted",
+     "anduinos-installer-beta",
++    # moalgebry, 2026-12-12: purge our renamed Live-only package too.
++    "moalgebry-installer",
+     "anduinos-live-settings",
+ )
+ 
