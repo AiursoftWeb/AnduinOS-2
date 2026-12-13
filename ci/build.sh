@@ -102,6 +102,10 @@ for variant in control replacement; do
     git show HEAD:tests/assertions/install.py > tests/assertions/install.py
     python3 ci/about-diagnostics.py
     python3 ci/match-control-driver.py "$variant" image/LiveOS/filesystem.manifest tests/assertions/guest/ui/installer.py
+    if [[ $variant == replacement ]]; then
+        # Screenshot hooks exist only in this disposable checkout.
+        python3 ci/add-screenshots.py
+    fi
     make clean
     if python3 tests/run.py --iso "${isos[0]}" --arch amd64 \
         --case bios-offline-btrfs --no-tui --artifacts "test-results/installer-$variant" 2>&1 | tee "test-results/$variant.log"; then
@@ -117,4 +121,17 @@ for variant in control replacement; do
     python3 tests/run.py clean-disks --root test-results
     rm -- "${isos[0]}"
 done
+# Collect only the PNG captures the review needs; the workflow uploads nothing
+# else.
+mkdir -p test-screenshots
+capture_root=test-results/installer-replacement/bios-offline-btrfs
+if [[ -d $capture_root ]]; then
+    for path in "$capture_root"/ci-screen-*.png "$capture_root"/ci-desktop-*.png \
+                "$capture_root"/live-desktop.png "$capture_root"/installer-complete.png \
+                "$capture_root"/installed-desktop.png; do
+        [[ -f $path && ! -L $path ]] || continue
+        cp -- "$path" test-screenshots/
+    done
+fi
+printf 'screenshots collected: %s\n' "$(find test-screenshots -name '*.png' | wc -l)"
 [[ $failures == 0 ]]
