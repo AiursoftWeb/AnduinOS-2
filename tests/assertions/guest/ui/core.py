@@ -1742,6 +1742,23 @@ def set_toggle(key: str, active: bool) -> None:
             event("set-toggle", target=key, active=active, method="space-keycode")
             return
 
+        def target_is_focused() -> bool:
+            current = control(key)
+            return has_state(current, Atspi.StateType.FOCUSED) or any(
+                has_state(item, Atspi.StateType.FOCUSED)
+                for item in walk(current, maximum=100)
+            )
+
+        # If grab_focus() just succeeded before entering the QMP fallback, let
+        # GTK/AT-SPI finish propagating focus before emitting any QMP Tab so an
+        # asynchronous focus change cannot race with an in-flight Tab.
+        if focused:
+            settle_deadline = time.monotonic() + 0.5
+            while time.monotonic() < settle_deadline:
+                if target_is_focused():
+                    break
+                time.sleep(0.05)
+
         # Wayland may reject in-guest synthetic keyboard events entirely. Ask the
         # host harness for one QMP key at a time, but keep semantic control here:
         # Space is requested only after AT-SPI observes this exact checkbox as the
@@ -1749,11 +1766,18 @@ def set_toggle(key: str, active: bool) -> None:
         qmp_requests = 0
         for index in range(40):
             target = control(key)
-            target_focused = has_state(target, Atspi.StateType.FOCUSED) or any(
-                has_state(item, Atspi.StateType.FOCUSED)
-                for item in walk(target, maximum=100)
-            )
-            requested_key = "spc" if target_focused else "tab"
+            target_focused = target_is_focused()
+            if target_focused:
+                # Confirm focus remains on the target toggle after a short
+                # settle window so a transient AT-SPI focus glitch cannot send
+                # Space into a SpinButton or neighboring checkbox.
+                time.sleep(0.15)
+                if not target_is_focused():
+                    continue
+                requested_key = "spc"
+            else:
+                before_focus = _focused_node_signatures()
+                requested_key = "tab"
             event(
                 "qmp-key",
                 request=f"{key}-{index}-{requested_key}",
@@ -1765,7 +1789,18 @@ def set_toggle(key: str, active: bool) -> None:
                     event("set-toggle", target=key, active=active, method="qmp-space")
                     return
             else:
-                time.sleep(0.35)
+                # Wait for QMP Tab to actually land in the guest (slow TCG can
+                # exceed 0.35s) before sampling focus for the next decision so
+                # two keys are never pipelined in flight.
+                tab_deadline = time.monotonic() + 3.0
+                time.sleep(0.1)
+                while time.monotonic() < tab_deadline:
+                    if (
+                        target_is_focused()
+                        or _focused_node_signatures() != before_focus
+                    ):
+                        break
+                    time.sleep(0.1)
         raise UiFailure(
             f"Toggle did not reach requested state: {key}={active}; "
             f"role={role(target)!r}, actions={actions!r}, acted={acted}, "

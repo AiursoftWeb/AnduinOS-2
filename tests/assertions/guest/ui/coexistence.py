@@ -386,6 +386,7 @@ def _click_partition_resize_button(expected_path):
 def plan_ext4_shrink(expected_path):
     if not re.fullmatch(r"/dev/vda[1-9][0-9]*", expected_path):
         raise UiFailure("Unsafe ext4 acceptance target")
+    target_mib = 40 * 1024
     _click_partition_resize_button(expected_path)
     # Only the modal spin button, never the partition-creation spin behind it.
     deadline = time.monotonic() + 180
@@ -404,12 +405,18 @@ def plan_ext4_shrink(expected_path):
                     break
             if not found:
                 continue
-            if node.is_value() and node.set_current_value(40 * 1024):
-                if int(node.get_current_value()) != 40 * 1024:
+            if node.is_value() and node.set_current_value(target_mib):
+                if int(node.get_current_value()) != target_mib:
                     raise UiFailure("Resize target did not become 40 GiB")
                 set_toggle("resize_backup", True)
+                actual_mib = int(node.get_current_value())
+                if actual_mib != target_mib:
+                    raise UiFailure(
+                        f"Resize target drifted from {target_mib} MiB to "
+                        f"{actual_mib} MiB after acknowledging backup"
+                    )
                 click_button("plan_resize")
-                event("ext4-shrink-planned", path=expected_path, target_mib=40 * 1024)
+                event("ext4-shrink-planned", path=expected_path, target_mib=target_mib)
                 return
         time.sleep(0.25)
     raise UiFailure("ext4 shrink dialog did not expose its size control")

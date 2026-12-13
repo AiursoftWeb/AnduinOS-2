@@ -733,6 +733,151 @@ class Arm64TcgResilienceTests(unittest.TestCase):
         # Skipped useless 2s waits when action/grab_focus failed.
         self.assertLess(clock[0], 1.0)
 
+    def test_set_toggle_waits_for_slow_qmp_tab_and_ignores_transient_focus(self):
+        ns = _load_ui_functions("assertions/guest/ui/core.py", "set_toggle")
+        clock = [0.0]
+        state = {
+            "checked": False,
+            "focus_owner": "scale",
+            "tab_sent_at": None,
+            "tab_count": 0,
+            "blip_remaining": 1,
+        }
+        app_obj = SimpleNamespace(app_name="main.py")
+        target_obj = SimpleNamespace(get_application=lambda: app_obj)
+        events: list[tuple[str, dict[str, object]]] = []
+
+        def advance(seconds: float) -> None:
+            clock[0] += seconds
+            # Simulate a slow TCG guest where each QMP Tab takes 0.9s (> 0.35s)
+            # to move focus through Mutter/GTK/AT-SPI.
+            if (
+                state["tab_sent_at"] is not None
+                and clock[0] - state["tab_sent_at"] >= 0.85
+            ):
+                state["tab_sent_at"] = None
+                state["tab_count"] += 1
+                state["focus_owner"] = (
+                    "size_spin" if state["tab_count"] == 1 else "resize_backup"
+                )
+
+        def fake_has_state(_n, _s):
+            # Inject a single transient false-positive FOCUSED sample while
+            # size_spin actually holds focus; set_toggle must NOT send spc.
+            if state["focus_owner"] == "size_spin" and state["blip_remaining"] > 0:
+                state["blip_remaining"] -= 1
+                return True
+            return state["focus_owner"] == "resize_backup"
+
+        def fake_event(kind, **kw):
+            events.append((kind, kw))
+            if kind == "qmp-key":
+                if kw["key"] == "tab":
+                    # A second tab while one is still in flight would indicate
+                    # pipelining; assert the previous tab already landed.
+                    self.assertIsNone(state["tab_sent_at"])
+                    state["tab_sent_at"] = clock[0]
+                elif kw["key"] == "spc":
+                    self.assertEqual("resize_backup", state["focus_owner"])
+                    state["checked"] = True
+
+        @contextlib.contextmanager
+        def fake_scope(_value):
+            yield
+
+        ns.update(
+            {
+                "control": lambda _k: target_obj,
+                "enabled": lambda _n: True,
+                "checked": lambda _n: state["checked"],
+                "event": fake_event,
+                "_node_application_name": lambda _n: "main.py",
+                "application_scope": fake_scope,
+                "time": SimpleNamespace(monotonic=lambda: clock[0], sleep=advance),
+                "action_name": Mock(),
+                "action_count": lambda _n: 0,
+                "perform_action": lambda _n, _i: False,
+                "Atspi": SimpleNamespace(
+                    KeySynthType=SimpleNamespace(SYM=0, PRESSRELEASE=1),
+                    StateType=SimpleNamespace(FOCUSED=1),
+                    generate_keyboard_event=lambda *_a: False,
+                ),
+                "has_state": fake_has_state,
+                "walk": lambda n, **_kw: [n],
+                "_focused_node_signatures": lambda: (("widget", state["focus_owner"]),),
+                "role": lambda _n: "check box",
+                "UiFailure": RuntimeError,
+            }
+        )
+
+        ns["set_toggle"]("resize_backup", True)
+        qmp_keys = [kw["key"] for kind, kw in events if kind == "qmp-key"]
+        self.assertEqual(["tab", "tab", "spc"], qmp_keys)
+        self.assertEqual("qmp-space", events[-1][1]["method"])
+
+    def test_set_toggle_settles_async_grab_focus_before_sending_qmp_tab(self):
+        ns = _load_ui_functions("assertions/guest/ui/core.py", "set_toggle")
+        clock = [0.0]
+        state = {"checked": False, "grabbed_at": None}
+        app_obj = SimpleNamespace(app_name="main.py")
+
+        def fake_grab_focus():
+            state["grabbed_at"] = clock[0]
+            return True
+
+        target_obj = SimpleNamespace(
+            get_application=lambda: app_obj,
+            grab_focus=fake_grab_focus,
+        )
+        events: list[tuple[str, dict[str, object]]] = []
+
+        def fake_has_state(_n, _s):
+            return (
+                state["grabbed_at"] is not None
+                and clock[0] - state["grabbed_at"] >= 0.15
+            )
+
+        def fake_event(kind, **kw):
+            events.append((kind, kw))
+            if kind == "qmp-key" and kw["key"] == "spc":
+                state["checked"] = True
+
+        @contextlib.contextmanager
+        def fake_scope(_value):
+            yield
+
+        ns.update(
+            {
+                "control": lambda _k: target_obj,
+                "enabled": lambda _n: True,
+                "checked": lambda _n: state["checked"],
+                "event": fake_event,
+                "_node_application_name": lambda _n: "main.py",
+                "application_scope": fake_scope,
+                "time": SimpleNamespace(
+                    monotonic=lambda: clock[0],
+                    sleep=lambda s: clock.__setitem__(0, clock[0] + s),
+                ),
+                "action_name": Mock(),
+                "action_count": lambda _n: 0,
+                "perform_action": lambda _n, _i: False,
+                "Atspi": SimpleNamespace(
+                    KeySynthType=SimpleNamespace(SYM=0, PRESSRELEASE=1),
+                    StateType=SimpleNamespace(FOCUSED=1),
+                    generate_keyboard_event=lambda *_a: False,
+                ),
+                "has_state": fake_has_state,
+                "walk": lambda n, **_kw: [n],
+                "_focused_node_signatures": lambda: (("check box", "target"),),
+                "role": lambda _n: "check box",
+                "UiFailure": RuntimeError,
+            }
+        )
+
+        ns["set_toggle"]("resize_backup", True)
+        qmp_keys = [kw["key"] for kind, kw in events if kind == "qmp-key"]
+        self.assertEqual(["spc"], qmp_keys)
+
 
     def test_click_exact_name_waits_without_tab_when_target_not_yet_listed(self):
         ns = _load_ui_functions("assertions/guest/ui/core.py", "click_exact_name")
