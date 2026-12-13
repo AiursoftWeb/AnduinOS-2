@@ -205,6 +205,11 @@ test \"$value\" = 'nested quotes'
             script = "\n".join(console.scripts)
         self.assertEqual(len(RELEASE_CONTRACT_CHECKS), len(console.scripts))
         self.assertIn("fs.inotify.max_user_instances", script)
+        self.assertIn("fs.inotify.max_user_watches", script)
+        self.assertIn("fs.inotify.max_queued_events", script)
+        self.assertIn("/etc/sysctl.d/60-anduinos-tweaks.conf", script)
+        self.assertIn("/etc/sysctl.d/70-anduinos-swap.conf", script)
+        self.assertIn("net.core.default_qdisc", script)
         self.assertIn("20-anduinos-shutdown-timeout.conf", script)
         self.assertIn("DefaultTimeoutStopSec=10s", script)
         self.assertIn("net.hadess.SwitcherooControl", script)
@@ -242,10 +247,27 @@ test \"$value\" = 'nested quotes'
                 expected = evidence / (identifier.replace(".", "-") + ".txt")
                 self.assertTrue(expected.is_file())
 
+        inotify_script = scripts["system.inotify-max-user-instances"]
+        self.assertIn("fs.inotify.max_user_instances", inotify_script)
+        self.assertIn("fs.inotify.max_user_watches", inotify_script)
+        self.assertIn("fs.inotify.max_queued_events", inotify_script)
+        self.assertIn('test "$inotify_instances" = 524288', inotify_script)
+        self.assertIn('test "$inotify_watches" = 524288', inotify_script)
+        self.assertIn('test "$inotify_events" = 524288', inotify_script)
+        sysctl_script = scripts["system.sysctl-tweaks-priority"]
+        self.assertIn("/etc/sysctl.d/60-anduinos-tweaks.conf", sysctl_script)
         self.assertIn(
-            "fs.inotify.max_user_instances",
-            scripts["system.inotify-max-user-instances"],
+            "test ! -e /etc/sysctl.d/20-anduinos-tweaks.conf",
+            sysctl_script,
         )
+        self.assertIn("/etc/sysctl.d/70-anduinos-swap.conf", sysctl_script)
+        self.assertIn(
+            "test ! -e /etc/sysctl.d/30-anduinos-swap.conf",
+            sysctl_script,
+        )
+        self.assertIn('test "$default_qdisc" = fq', sysctl_script)
+        self.assertIn('test "$tcp_cc" = bbr', sysctl_script)
+        self.assertIn('test "$swappiness" = 100', sysctl_script)
         timeout_script = scripts["system.user-shutdown-timeout"]
         self.assertIn(
             "/usr/lib/systemd/user.conf.d/20-anduinos-shutdown-timeout.conf",
