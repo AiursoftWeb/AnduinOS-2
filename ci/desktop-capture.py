@@ -22,6 +22,8 @@ block = '''        if os.environ.get("CI_DESKTOP_CAPTURE") == "1":
             # Review captures only; every acceptance result stays untouched.
             try:
                 self.status(scenario.id, "Capturing the installed desktop for review")
+                time.sleep(5)
+                vm.screenshot("ci-desktop-00-greeter")
                 _login_gdm(
                     vm,
                     self.defaults.username,

@@ -87,8 +87,8 @@ grep -Fxq "export TARGET_BUILD_VERSION=\"$control_version\"" args.sh
 bash ci/prepare-pair.sh
 # The approved emblem overlay, pinned to the reviewed commit, is added to both
 # test images so the review run shows it where the system uses it.
-git fetch --no-tags --depth=1 https://github.com/mohamedalgepry/moalgebry-os.git bde1609dc447211b0f5baedba485ac339e8d19a3
-git archive bde1609dc447211b0f5baedba485ac339e8d19a3 mods/87-branding-package | tar -x
+git fetch --no-tags --depth=1 https://github.com/mohamedalgepry/moalgebry-os.git c46b52fcc500286a03fa3883e5e14bef00bd3ebd
+git archive c46b52fcc500286a03fa3883e5e14bef00bd3ebd mods/87-branding-package | tar -x
 # Both variants get the same emblem overlay, so the only intended manifest
 # difference between them stays the installer package.
 failures=0
