@@ -54,6 +54,21 @@ block = '''        if os.environ.get("CI_DESKTOP_CAPTURE") == "1":
                     finally:
                         vm.qmp.send_key("alt-f4")
                         time.sleep(2)
+                probe = vm.serial.run(
+                    "set -eu; "
+                    "dpkg-divert --list /usr/share/pixmaps/ubuntu-logo.svg || true; "
+                    "readlink -f /usr/share/pixmaps/ubuntu-logo.svg; "
+                    "echo '--- references to the emblem asset:'; "
+                    "grep -rl --include='*.desktop' --include='*.css' --include='*.xml' "
+                    "--include='*.svg' --include='*.conf' 'ubuntu-logo' /usr/share /etc "
+                    "2>/dev/null | head -20; "
+                    "echo '--- moalgebry icon references:'; "
+                    "grep -rl 'moalgebry' /usr/share/applications /usr/share/gnome-shell "
+                    "/usr/share/pixmaps /etc 2>/dev/null | head -10",
+                    timeout=120,
+                    check=False,
+                )
+                print("emblem-probe:", probe.stdout[-4000:])
                 vm.serial.run(
                     f"loginctl terminate-user {self.defaults.username}",
                     timeout=60,

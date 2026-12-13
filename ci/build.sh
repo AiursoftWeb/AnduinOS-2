@@ -85,9 +85,12 @@ grep -Fxq 'export TARGET_BUILD_VERSION="2.0.7"' args.sh
 sed -i "s/^export TARGET_BUILD_VERSION=.*/export TARGET_BUILD_VERSION=\"$control_version\"/" args.sh
 grep -Fxq "export TARGET_BUILD_VERSION=\"$control_version\"" args.sh
 bash ci/prepare-pair.sh
-# Stage 1 covers the installer package only: both variants share identical
-# inputs, so the package manifest delta is exactly the installer. The emblem
-# overlay is added in a later stage that also captures the review screenshots.
+# The approved emblem overlay, pinned to the reviewed commit, is added to both
+# test images so the review run shows it where the system uses it.
+git fetch --no-tags --depth=1 https://github.com/mohamedalgepry/moalgebry-os.git bde1609dc447211b0f5baedba485ac339e8d19a3
+git archive bde1609dc447211b0f5baedba485ac339e8d19a3 mods/87-branding-package | tar -x
+# Both variants get the same emblem overlay, so the only intended manifest
+# difference between them stays the installer package.
 failures=0
 for variant in control replacement; do
     echo "=== $variant installer ==="
