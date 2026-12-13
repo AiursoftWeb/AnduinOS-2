@@ -51,6 +51,7 @@ class QemuConfig:
     restrict_network: bool = False
     tpm: bool = False
     tpm_state_dir: Path | None = None
+    intel_media: bool = False
 
 
 class QemuVm:
@@ -213,6 +214,8 @@ class QemuVm:
             "none",
             "-accel",
             cfg.acceleration,
+            # Reserve the integrated-graphics slot before automatic PCI allocation.
+            *(["-device", "virtio-vga,id=video0,addr=02.0"] if cfg.intel_media else []),
             "-device",
             "virtio-scsi-pci,id=scsi0",
             "-drive",
@@ -249,9 +252,9 @@ class QemuVm:
                 machine,
                 "-cpu",
                 "host" if cfg.acceleration == "kvm" else "max",
-                "-device",
-                "virtio-vga,id=video0",
             ]
+            if not cfg.intel_media:
+                command += ["-device", "virtio-vga,id=video0"]
             if cfg.firmware.secure_boot:
                 command += [
                     "-global",

@@ -210,6 +210,7 @@ ALIASES = {
         "需要互联网连接。基础安装在离线时仍可用。",
     ),
     "driver_step": ("Install hardware drivers", "安装硬件驱动程序"),
+    "intel_media_step": ("Install Intel video acceleration", "安装 Intel 视频加速组件"),
     "wifi_migration": (
         "Preserve connected Wi-Fi network",
         "保留已连接的 Wi-Fi 网络",

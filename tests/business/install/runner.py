@@ -350,6 +350,7 @@ class ScenarioRunner(
             ),
             tpm=use_tpm,
             tpm_state_dir=(artifacts / "tpm-state") if use_tpm else None,
+            intel_media=getattr(scenario, "intel_media", False),
         )
         return QemuVm(config)
 
