@@ -101,6 +101,7 @@ for variant in control replacement; do
     git show HEAD:tests/assertions/guest/ui/installer.py > tests/assertions/guest/ui/installer.py
     git show HEAD:tests/assertions/install.py > tests/assertions/install.py
     python3 ci/about-diagnostics.py
+    python3 ci/declare-community-edition.py
     python3 ci/match-control-driver.py "$variant" image/LiveOS/filesystem.manifest tests/assertions/guest/ui/installer.py
     if [[ $variant == replacement ]]; then
         # Screenshot hooks exist only in this disposable checkout.
