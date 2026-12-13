@@ -161,6 +161,7 @@ _FORBIDDEN_IMAGE_PACKAGE_ERE = "^(" + "|".join(
 RELEASE_CONTRACT_CHECKS = (
     "packages.installed-junk-absent",
     "system.inotify-max-user-instances",
+    "system.sysctl-tweaks-priority",
     "system.user-shutdown-timeout",
     "desktop.switcheroo-control",
     "storage.btrfs-nocow-policy",
@@ -1620,6 +1621,26 @@ printf 'inotify-instances=%s\n' "$inotify_instances"
 printf 'inotify-watches=%s\n' "$inotify_watches"
 printf 'inotify-events=%s\n' "$inotify_events"
 test "$inotify_instances" = 524288
+test "$inotify_watches" = 524288
+test "$inotify_events" = 524288
+"""
+    elif identifier == "system.sysctl-tweaks-priority":
+        script = r"""
+set -euo pipefail
+tweaks_conf=/etc/sysctl.d/60-anduinos-tweaks.conf
+swap_conf=/etc/sysctl.d/70-anduinos-swap.conf
+test -s "$tweaks_conf"
+test ! -e /etc/sysctl.d/20-anduinos-tweaks.conf
+test -s "$swap_conf"
+test ! -e /etc/sysctl.d/30-anduinos-swap.conf
+default_qdisc=$(sysctl -n net.core.default_qdisc)
+tcp_cc=$(sysctl -n net.ipv4.tcp_congestion_control)
+swappiness=$(sysctl -n vm.swappiness)
+printf 'tweaks-conf=%s\nswap-conf=%s\ndefault-qdisc=%s\ntcp-congestion-control=%s\nvm-swappiness=%s\n' \
+    "$tweaks_conf" "$swap_conf" "$default_qdisc" "$tcp_cc" "$swappiness"
+test "$default_qdisc" = fq
+test "$tcp_cc" = bbr
+test "$swappiness" = 100
 """
     elif identifier == "terminal.ptyxis-initial-size":
         quoted_username = shlex.quote(username)
