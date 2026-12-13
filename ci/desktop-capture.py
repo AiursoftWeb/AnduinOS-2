@@ -8,7 +8,6 @@ frames the review asked for, and end the session again so the later checks see
 the same greeter state. Capture failures are printed and never change an
 acceptance result.
 """
-import os
 from pathlib import Path
 
 path = Path('tests/business/install/phases.py')
@@ -18,6 +17,7 @@ if 'ci-desktop-01-desktop' in text:
 
 anchor = '''        if scenario.boot_entry_loss:
             with self._check(scenario, "boot.uefi-entry-loss-recovery"):'''
+
 block = '''        if os.environ.get("CI_DESKTOP_CAPTURE") == "1":
             # Review captures only; every acceptance result stays untouched.
             try:
@@ -28,6 +28,22 @@ block = '''        if os.environ.get("CI_DESKTOP_CAPTURE") == "1":
                     self.defaults.password,
                     timeout=180,
                 )
+                # The greeter can keep the foreground VT after the user session
+                # starts, which would photograph the login screen. Switch to the
+                # session's own VT before capturing.
+                switch = vm.serial.run(
+                    "set -eu; user=" + self.defaults.username + "; "
+                    'sid=$(loginctl list-sessions --no-legend | awk -v u="$user" '
+                    "'$3==u {print $1; exit}'); "
+                    'test -n "$sid"; '
+                    'vt=$(loginctl show-session "$sid" -p VTNr --value); '
+                    'test -n "$vt"; chvt "$vt"; '
+                    'echo "session=$sid vt=$vt active="$(loginctl show-session '
+                    '"$sid" -p Active --value)',
+                    timeout=60,
+                    check=False,
+                )
+                print("desktop-vt:", switch.stdout.strip()[-400:])
                 time.sleep(8)
                 vm.screenshot("ci-desktop-01-desktop")
                 vm.qmp.send_key("meta_l-a")
