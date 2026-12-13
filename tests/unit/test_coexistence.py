@@ -676,6 +676,26 @@ class CoexistenceUiTests(unittest.TestCase):
         self.core.set_toggle.assert_called_once_with("resize_backup", True)
         self.core.click_button.assert_any_call("plan_resize")
 
+    def test_ext4_shrink_fails_fast_if_target_size_drifts_after_backup_toggle(self):
+        modal = self.node(kind="dialog")
+        spin = self.node("partition_size", kind="spin button")
+        spin.get_parent = lambda: modal
+        modal.get_parent = lambda: None
+        spin.is_value = lambda: True
+        current_value = [40960]
+        spin.set_current_value = Mock(return_value=True)
+        spin.get_current_value = lambda: current_value[0]
+
+        def corrupt_spin_on_toggle(_key, _active):
+            current_value[0] = 10024
+
+        self.core.set_toggle.side_effect = corrupt_spin_on_toggle
+        self.core.visible_nodes.return_value = [self.node("/dev/vda4 · ext4"), spin]
+
+        with self.assertRaisesRegex(TestFailure, "drifted from 40960 MiB to 10024 MiB"):
+            self.ui.plan_ext4_shrink("/dev/vda4")
+        self.core.click_button.assert_called_once_with("change_partition_size")
+
     def test_ext4_shrink_clicks_only_target_row_when_ext4_recovery_also_exists(self):
         re_label = self.node("/dev/vda3 · ext4 · AOS_RECOVERY")
         re_btn = self.node("change_partition_size", kind="button")
