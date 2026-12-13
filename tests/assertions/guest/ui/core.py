@@ -1743,10 +1743,11 @@ def set_toggle(key: str, active: bool) -> None:
             return
 
         def target_is_focused() -> bool:
-            current = control(key)
-            return has_state(current, Atspi.StateType.FOCUSED) or any(
+            nonlocal target
+            target = control(key)
+            return has_state(target, Atspi.StateType.FOCUSED) or any(
                 has_state(item, Atspi.StateType.FOCUSED)
-                for item in walk(current, maximum=100)
+                for item in walk(target, maximum=100)
             )
 
         # If grab_focus() just succeeded before entering the QMP fallback, let
@@ -1757,7 +1758,7 @@ def set_toggle(key: str, active: bool) -> None:
             while time.monotonic() < settle_deadline:
                 if target_is_focused():
                     break
-                time.sleep(0.05)
+                time.sleep(0.15)
 
         # Wayland may reject in-guest synthetic keyboard events entirely. Ask the
         # host harness for one QMP key at a time, but keep semantic control here:
@@ -1765,9 +1766,7 @@ def set_toggle(key: str, active: bool) -> None:
         # focused object. The host never assumes a coordinate or Tab count.
         qmp_requests = 0
         for index in range(40):
-            target = control(key)
-            target_focused = target_is_focused()
-            if target_focused:
+            if target_is_focused():
                 # Confirm focus remains on the target toggle after a short
                 # settle window so a transient AT-SPI focus glitch cannot send
                 # Space into a SpinButton or neighboring checkbox.
@@ -1793,14 +1792,14 @@ def set_toggle(key: str, active: bool) -> None:
                 # exceed 0.35s) before sampling focus for the next decision so
                 # two keys are never pipelined in flight.
                 tab_deadline = time.monotonic() + 3.0
-                time.sleep(0.1)
+                time.sleep(0.15)
                 while time.monotonic() < tab_deadline:
                     if (
                         target_is_focused()
                         or _focused_node_signatures() != before_focus
                     ):
                         break
-                    time.sleep(0.1)
+                    time.sleep(0.25)
         raise UiFailure(
             f"Toggle did not reach requested state: {key}={active}; "
             f"role={role(target)!r}, actions={actions!r}, acted={acted}, "
