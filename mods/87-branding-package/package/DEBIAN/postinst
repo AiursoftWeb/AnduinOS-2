@@ -40,6 +40,11 @@ divert /usr/share/gnome-shell/extensions/arcmenu@arcmenu.com/icons/anduinos-logo
 # Login screen emblem and wordmark.
 divert /usr/share/pixmaps/anduinos_text_smaller.png \
     /usr/share/pixmaps/moalgebry-greeter-logo.png
+# About page lockup, light and dark variants.
+divert /usr/share/pixmaps/ubuntu-logo-text.svg \
+    /usr/share/pixmaps/moalgebry-logo-text.svg
+divert /usr/share/pixmaps/ubuntu-logo-text-dark.svg \
+    /usr/share/pixmaps/moalgebry-logo-text-dark.svg
 # Generic system emblem, if anything draws it.
 divert /usr/share/pixmaps/ubuntu-logo.svg \
-    /usr/share/pixmaps/moalgebry-logo.svg
+    /usr/share/pixmaps/moalgebry-emblem.svg

@@ -22,5 +22,9 @@ restore /usr/share/gnome-shell/extensions/arcmenu@arcmenu.com/icons/anduinos-log
     /usr/share/pixmaps/moalgebry-arcmenu-logo.svg
 restore /usr/share/pixmaps/anduinos_text_smaller.png \
     /usr/share/pixmaps/moalgebry-greeter-logo.png
+restore /usr/share/pixmaps/ubuntu-logo-text.svg \
+    /usr/share/pixmaps/moalgebry-logo-text.svg
+restore /usr/share/pixmaps/ubuntu-logo-text-dark.svg \
+    /usr/share/pixmaps/moalgebry-logo-text-dark.svg
 restore /usr/share/pixmaps/ubuntu-logo.svg \
-    /usr/share/pixmaps/moalgebry-logo.svg
+    /usr/share/pixmaps/moalgebry-emblem.svg
