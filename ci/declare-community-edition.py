@@ -18,7 +18,11 @@ for case in data['cases']:
         if case.get('pro_entitlement') is not False:
             case['pro_entitlement'] = False
             changed += 1
-if changed != 1:
-    raise SystemExit('bios-offline-btrfs case is missing or already declared')
+if changed == 0 and not any(
+    case['id'] == 'bios-offline-btrfs' for case in data['cases']
+):
+    raise SystemExit('bios-offline-btrfs case is missing')
+if changed > 1:
+    raise SystemExit('bios-offline-btrfs case declared twice')
 path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
 print('Declared the community edition for the disposable run.')
