@@ -223,6 +223,11 @@ test \"$value\" = 'nested quotes'
         self.assertIn("org.gnome.Loupe.desktop", script)
         self.assertIn("io.github.celluloid_player.Celluloid.desktop", script)
         self.assertIn("gnome-software-local-file-packagekit.desktop", script)
+        self.assertIn("transmission-gtk", script)
+        self.assertIn("anduinos-torrent-client", script)
+        self.assertIn("com.anduinos.TorrentClient.desktop", script)
+        self.assertIn("application/x-bittorrent", script)
+        self.assertIn("x-scheme-handler/magnet", script)
         self.assertNotIn("com.anduinos.AppImageRunner.desktop", script)
         self.assertNotIn("com.anduinos.ExeRunner.desktop", script)
         self.assertIn("why_output=$(why", script)
@@ -310,6 +315,14 @@ test \"$value\" = 'nested quotes'
             ptyxis_script,
         )
         self.assertIn("xdg-mime query default", scripts["desktop.mime-defaults"])
+        torrent_script = scripts["desktop.torrent-client"]
+        self.assertIn("/etc/os-release", torrent_script)
+        self.assertIn("transmission-gtk", torrent_script)
+        self.assertIn("anduinos-torrent-client", torrent_script)
+        self.assertIn("com.anduinos.TorrentClient.desktop", torrent_script)
+        self.assertIn("desktop-file-validate", torrent_script)
+        self.assertIn("application/x-bittorrent", torrent_script)
+        self.assertIn("x-scheme-handler/magnet", torrent_script)
         self.assertIn("why_output=$(why", scripts["command.why-placeholder"])
         self.assertIn("Twemoji", scripts["font.selection-contracts"])
         self.assertIn(
@@ -334,6 +347,291 @@ test \"$value\" = 'nested quotes'
                 Path(directory),
                 "invented.contract",
             )
+
+    def test_torrent_client_contract_validates_suite_exclusivity_and_mime_defaults(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as directory:
+            console = _CaptureConsole()
+            assert_release_contract(
+                console,
+                "anduinostest",
+                Path(directory),
+                "desktop.torrent-client",
+            )
+            raw_script = console.scripts[0]
+
+        parsed = subprocess.run(
+            ("bash", "-n"),
+            input=raw_script,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(0, parsed.returncode, parsed.stderr)
+
+        def run_case(
+            *,
+            codename: str,
+            installed_packages: dict[str, str],
+            binaries: set[str],
+            desktops: set[str],
+            mime_defaults: dict[str, str],
+            desktop_valid: bool = True,
+        ) -> subprocess.CompletedProcess[str]:
+            with tempfile.TemporaryDirectory() as root_str:
+                root = Path(root_str)
+                etc_dir = root / "etc"
+                bin_dir = root / "usr/bin"
+                apps_dir = root / "usr/share/applications"
+                stub_dir = root / "stubs"
+                for path in (etc_dir, bin_dir, apps_dir, stub_dir):
+                    path.mkdir(parents=True, exist_ok=True)
+
+                (etc_dir / "os-release").write_text(
+                    f'ID=anduinos\nVERSION_CODENAME={codename}\n',
+                    encoding="utf-8",
+                )
+                for binary in binaries:
+                    target = bin_dir / binary
+                    target.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                    target.chmod(0o755)
+                for desktop in desktops:
+                    (apps_dir / desktop).write_text(
+                        "[Desktop Entry]\nType=Application\nName=Test\n",
+                        encoding="utf-8",
+                    )
+
+                packages_json = json.dumps(installed_packages)
+                mimes_json = json.dumps(mime_defaults)
+                (stub_dir / "dpkg-query").write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    f"pkgs = json.loads({packages_json!r})\n"
+                    "pkg = sys.argv[-1]\n"
+                    "if pkg in pkgs:\n"
+                    "    print(f'ii  {pkg} {pkgs[pkg]}')\n"
+                    "    raise SystemExit(0)\n"
+                    "raise SystemExit(1)\n",
+                    encoding="utf-8",
+                )
+                (stub_dir / "dpkg-query").chmod(0o755)
+                (stub_dir / "desktop-file-validate").write_text(
+                    f"#!/bin/sh\nexit {0 if desktop_valid else 1}\n",
+                    encoding="utf-8",
+                )
+                (stub_dir / "desktop-file-validate").chmod(0o755)
+                (stub_dir / "runuser").write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, sys\n"
+                    f"mimes = json.loads({mimes_json!r})\n"
+                    "mime_type = sys.argv[-1]\n"
+                    "print(mimes.get(mime_type, ''))\n",
+                    encoding="utf-8",
+                )
+                (stub_dir / "runuser").chmod(0o755)
+
+                sandboxed = (
+                    raw_script.replace("/etc/os-release", str(etc_dir / "os-release"))
+                    .replace("/usr/bin/", str(bin_dir) + "/")
+                    .replace("/usr/share/applications/", str(apps_dir) + "/")
+                )
+                env = os.environ.copy()
+                env["PATH"] = f"{stub_dir}:{env.get('PATH', '')}"
+                return subprocess.run(
+                    ("bash", "-s"),
+                    input=sandboxed,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    env=env,
+                    check=False,
+                )
+
+        resolute_ok = run_case(
+            codename="resolute",
+            installed_packages={"transmission-gtk": "4.1.0+dfsg-2ubuntu1"},
+            binaries={"transmission-gtk"},
+            desktops={"transmission-gtk.desktop"},
+            mime_defaults={
+                "application/x-bittorrent": "transmission-gtk.desktop",
+                "x-scheme-handler/magnet": "transmission-gtk.desktop",
+            },
+        )
+        self.assertEqual(0, resolute_ok.returncode, resolute_ok.stderr)
+        self.assertIn("version-codename=resolute", resolute_ok.stdout)
+        self.assertIn("expected-package=transmission-gtk", resolute_ok.stdout)
+        self.assertIn(
+            "application/x-bittorrent=transmission-gtk.desktop",
+            resolute_ok.stdout,
+        )
+
+        stonking_ok = run_case(
+            codename="stonking",
+            installed_packages={"anduinos-torrent-client": "2.1.0-5+stonking"},
+            binaries={"anduinos-torrent-client"},
+            desktops={"com.anduinos.TorrentClient.desktop"},
+            mime_defaults={
+                "application/x-bittorrent": "com.anduinos.TorrentClient.desktop",
+                "x-scheme-handler/magnet": "com.anduinos.TorrentClient.desktop",
+            },
+        )
+        self.assertEqual(0, stonking_ok.returncode, stonking_ok.stderr)
+        self.assertIn("version-codename=stonking", stonking_ok.stdout)
+        self.assertIn("expected-package=anduinos-torrent-client", stonking_ok.stdout)
+        self.assertIn(
+            "x-scheme-handler/magnet=com.anduinos.TorrentClient.desktop",
+            stonking_ok.stdout,
+        )
+
+        failure_cases = (
+            (
+                "resolute-missing-transmission",
+                dict(
+                    codename="resolute",
+                    installed_packages={},
+                    binaries=set(),
+                    desktops=set(),
+                    mime_defaults={},
+                ),
+            ),
+            (
+                "resolute-dual-client",
+                dict(
+                    codename="resolute",
+                    installed_packages={
+                        "transmission-gtk": "4.1.0+dfsg-2ubuntu1",
+                        "anduinos-torrent-client": "2.1.0-5+resolute",
+                    },
+                    binaries={"transmission-gtk"},
+                    desktops={"transmission-gtk.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "transmission-gtk.desktop",
+                        "x-scheme-handler/magnet": "transmission-gtk.desktop",
+                    },
+                ),
+            ),
+            (
+                "stonking-missing-first-party",
+                dict(
+                    codename="stonking",
+                    installed_packages={"transmission-gtk": "4.1.0+dfsg-2ubuntu1"},
+                    binaries={"transmission-gtk"},
+                    desktops={"transmission-gtk.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "transmission-gtk.desktop",
+                        "x-scheme-handler/magnet": "transmission-gtk.desktop",
+                    },
+                ),
+            ),
+            (
+                "stonking-dual-client",
+                dict(
+                    codename="stonking",
+                    installed_packages={
+                        "anduinos-torrent-client": "2.1.0-5+stonking",
+                        "transmission-gtk": "4.1.0+dfsg-2ubuntu1",
+                    },
+                    binaries={"anduinos-torrent-client"},
+                    desktops={"com.anduinos.TorrentClient.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "com.anduinos.TorrentClient.desktop",
+                        "x-scheme-handler/magnet": "com.anduinos.TorrentClient.desktop",
+                    },
+                ),
+            ),
+            (
+                "stonking-stale-transmission-desktop",
+                dict(
+                    codename="stonking",
+                    installed_packages={"anduinos-torrent-client": "2.1.0-5+stonking"},
+                    binaries={"anduinos-torrent-client"},
+                    desktops={
+                        "com.anduinos.TorrentClient.desktop",
+                        "transmission-gtk.desktop",
+                    },
+                    mime_defaults={
+                        "application/x-bittorrent": "com.anduinos.TorrentClient.desktop",
+                        "x-scheme-handler/magnet": "com.anduinos.TorrentClient.desktop",
+                    },
+                ),
+            ),
+            (
+                "stonking-wrong-magnet-handler",
+                dict(
+                    codename="stonking",
+                    installed_packages={"anduinos-torrent-client": "2.1.0-5+stonking"},
+                    binaries={"anduinos-torrent-client"},
+                    desktops={"com.anduinos.TorrentClient.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "com.anduinos.TorrentClient.desktop",
+                        "x-scheme-handler/magnet": "transmission-gtk.desktop",
+                    },
+                ),
+            ),
+            (
+                "resolute-wrong-torrent-handler",
+                dict(
+                    codename="resolute",
+                    installed_packages={"transmission-gtk": "4.1.0+dfsg-2ubuntu1"},
+                    binaries={"transmission-gtk"},
+                    desktops={"transmission-gtk.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "com.anduinos.TorrentClient.desktop",
+                        "x-scheme-handler/magnet": "transmission-gtk.desktop",
+                    },
+                ),
+            ),
+            (
+                "stonking-invalid-desktop-file",
+                dict(
+                    codename="stonking",
+                    installed_packages={"anduinos-torrent-client": "2.1.0-5+stonking"},
+                    binaries={"anduinos-torrent-client"},
+                    desktops={"com.anduinos.TorrentClient.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "com.anduinos.TorrentClient.desktop",
+                        "x-scheme-handler/magnet": "com.anduinos.TorrentClient.desktop",
+                    },
+                    desktop_valid=False,
+                ),
+            ),
+            (
+                "unsupported-codename",
+                dict(
+                    codename="questing",
+                    installed_packages={"transmission-gtk": "4.1.0+dfsg-2ubuntu1"},
+                    binaries={"transmission-gtk"},
+                    desktops={"transmission-gtk.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "transmission-gtk.desktop",
+                        "x-scheme-handler/magnet": "transmission-gtk.desktop",
+                    },
+                ),
+            ),
+            (
+                "empty-codename",
+                dict(
+                    codename="",
+                    installed_packages={"transmission-gtk": "4.1.0+dfsg-2ubuntu1"},
+                    binaries={"transmission-gtk"},
+                    desktops={"transmission-gtk.desktop"},
+                    mime_defaults={
+                        "application/x-bittorrent": "transmission-gtk.desktop",
+                        "x-scheme-handler/magnet": "transmission-gtk.desktop",
+                    },
+                ),
+            ),
+        )
+        for label, params in failure_cases:
+            with self.subTest(case=label):
+                failed = run_case(**params)
+                self.assertNotEqual(
+                    0,
+                    failed.returncode,
+                    f"{label} unexpectedly passed:\n{failed.stdout}",
+                )
 
     def test_independent_file_contracts_accept_native_appimage_and_pe_handler(self):
         _validate_appimage_fixture_contract(
