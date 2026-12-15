@@ -189,7 +189,12 @@ ISO release verdict or prove that the other combinations passed.
 
 When a check needs a codename, package version, kernel capability or software
 source, obtain it from the actual ISO or running guest. Adapting a command to
-that observed environment must preserve the same user-visible requirement.
+that observed environment must preserve the same user-visible requirement. For
+example, `desktop.torrent-client` reads `VERSION_CODENAME` from the installed
+guest's `/etc/os-release` and enforces the suite's exclusive BitTorrent client
+package, executable, validated `.desktop` entry, and default `.torrent` /
+`magnet:` MIME handlers (`transmission-gtk` on Resolute, `anduinos-torrent-client`
+on Stonking), failing closed on unknown codenames.
 Known diagnostics require narrow component, version/capability, scenario and
 occurrence evidence, with independent functional checks; a suite name alone
 never exempts an error. Diagnostic and ordinary ISOs use the same criteria,

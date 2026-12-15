@@ -167,6 +167,7 @@ RELEASE_CONTRACT_CHECKS = (
     "storage.btrfs-nocow-policy",
     "terminal.ptyxis-initial-size",
     "desktop.mime-defaults",
+    "desktop.torrent-client",
     "command.why-placeholder",
     "font.selection-contracts",
     "boot.plymouth-theme-selection",
@@ -1683,6 +1684,67 @@ for desktop in org.gnome.Loupe.desktop io.github.celluloid_player.Celluloid.desk
     gnome-software-local-file-packagekit.desktop; do
     test -f "/usr/share/applications/$desktop"
 done
+"""
+    elif identifier == "desktop.torrent-client":
+        quoted_username = shlex.quote(username)
+        quoted_home = shlex.quote(f"/home/{username}")
+        script = rf"""
+set -euo pipefail
+codename=$(. /etc/os-release; printf '%s' "${{VERSION_CODENAME:-}}")
+printf 'version-codename=%s\n' "$codename"
+case "$codename" in
+    noble|resolute)
+        expected_pkg=transmission-gtk
+        forbidden_pkg=anduinos-torrent-client
+        expected_bin=/usr/bin/transmission-gtk
+        forbidden_bin=/usr/bin/anduinos-torrent-client
+        expected_desktop=transmission-gtk.desktop
+        forbidden_desktop=com.anduinos.TorrentClient.desktop
+        ;;
+    stonking)
+        expected_pkg=anduinos-torrent-client
+        forbidden_pkg=transmission-gtk
+        expected_bin=/usr/bin/anduinos-torrent-client
+        forbidden_bin=/usr/bin/transmission-gtk
+        expected_desktop=com.anduinos.TorrentClient.desktop
+        forbidden_desktop=transmission-gtk.desktop
+        ;;
+    *)
+        printf 'Unsupported VERSION_CODENAME for torrent client contract: %s\n' "$codename" >&2
+        exit 1
+        ;;
+esac
+printf 'expected-package=%s\nforbidden-package=%s\n' "$expected_pkg" "$forbidden_pkg"
+printf 'expected-binary=%s\nexpected-desktop=%s\n' "$expected_bin" "$expected_desktop"
+expected_status=$(dpkg-query -W -f='${{db:Status-Abbrev}} ${{Package}} ${{Version}}\n' "$expected_pkg" 2>/dev/null || true)
+forbidden_status=$(dpkg-query -W -f='${{db:Status-Abbrev}} ${{Package}} ${{Version}}\n' "$forbidden_pkg" 2>/dev/null || true)
+printf 'expected-package-status=%s\n' "${{expected_status:-<not-installed>}}"
+printf 'forbidden-package-status=%s\n' "${{forbidden_status:-<not-installed>}}"
+if ! printf '%s\n' "$expected_status" | grep -q '^ii '; then
+    printf 'Expected torrent client package is not installed: %s\n' "$expected_pkg" >&2
+    exit 1
+fi
+if printf '%s\n' "$forbidden_status" | grep -q '^ii '; then
+    printf 'Forbidden torrent client package is unexpectedly installed: %s\n' "$forbidden_pkg" >&2
+    exit 1
+fi
+test -x "$expected_bin"
+test ! -e "$forbidden_bin"
+test -f "/usr/share/applications/$expected_desktop"
+desktop-file-validate "/usr/share/applications/$expected_desktop"
+test ! -e "/usr/share/applications/$forbidden_desktop"
+query_mime() {{
+    runuser -u {quoted_username} -- env HOME={quoted_home} \
+        XDG_CONFIG_HOME={quoted_home}/.config \
+        XDG_CURRENT_DESKTOP=GNOME XDG_DATA_DIRS=/usr/local/share:/usr/share \
+        xdg-mime query default "$1"
+}}
+mime_torrent=$(query_mime application/x-bittorrent)
+mime_magnet=$(query_mime x-scheme-handler/magnet)
+printf 'application/x-bittorrent=%s\n' "$mime_torrent"
+printf 'x-scheme-handler/magnet=%s\n' "$mime_magnet"
+test "$mime_torrent" = "$expected_desktop"
+test "$mime_magnet" = "$expected_desktop"
 """
     elif identifier == "command.why-placeholder":
         script = r"""
