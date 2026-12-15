@@ -107,8 +107,8 @@ ALIASES = {
         "建议设置硬盘密码以保护数据。",
     ),
     "recommended_swap": (
-        "✓ Best performance — AnduinOS recommended Swap size.",
-        "✓ 最佳性能 — AnduinOS 建议的交换空间大小。",
+        "Best performance — AnduinOS recommended Swap size.",
+        "最佳性能 — AnduinOS 建议的交换空间大小。",
     ),
     "zram_swap_contract": (
         "ZRAM always remains enabled: 50% of RAM · LZ4 · priority 100. "

@@ -21,12 +21,59 @@ def dump_accessible_text(destination: Path) -> str:
     return content
 
 
+def _summary_row_matches(
+    rows: tuple[tuple[str, ...], ...],
+    key: str,
+    expected_value: str,
+) -> bool:
+    """Match a key/value pair inside one grouped Adw.ActionRow list item."""
+
+    key_cf = key.casefold()
+    value_cf = expected_value.casefold()
+    for texts in rows:
+        has_key = False
+        has_value = False
+        for text in texts:
+            text_cf = text.casefold()
+            if text_cf == key_cf:
+                has_key = True
+                continue
+            if (
+                text_cf == value_cf
+                or text_cf.startswith(value_cf + " ")
+                or text_cf.startswith(value_cf + "(")
+                or text_cf.startswith(value_cf + "（")
+            ):
+                has_value = True
+        if has_key and has_value:
+            return True
+    return False
+
+
 def assert_summary_plan(config: dict[str, object]) -> None:
-    content = "\n".join(name(item) for item in visible_nodes() if name(item))
+    nodes = visible_nodes()
+    content_cf = "\n".join(name(item) for item in nodes if name(item)).casefold()
+    rows = tuple(
+        tuple(
+            dict.fromkeys(
+                name(child)
+                for child in walk(item, maximum=40)
+                if showing(child) and name(child)
+            )
+        )
+        for item in nodes
+        if role(item) == "list item"
+    )
 
     def require(*variants: str) -> None:
-        if not any(value in content for value in variants):
-            raise UiFailure(f"Installation summary is missing: {variants!r}")
+        for variant in variants:
+            if variant.casefold() in content_cf:
+                return
+            if ": " in variant:
+                key, expected_value = variant.split(": ", 1)
+                if _summary_row_matches(rows, key, expected_value):
+                    return
+        raise UiFailure(f"Installation summary is missing: {variants!r}")
 
     filesystem = str(config["filesystem"])
     require(f"Filesystem: {filesystem}", f"文件系统: {filesystem}")
