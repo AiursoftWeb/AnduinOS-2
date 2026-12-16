@@ -6,10 +6,12 @@ from framework.model import Network
 from .context import *  # noqa: F403
 from .accounts import AccountChecks
 from .applications import PublicApplicationChecks
+from .factory_reset import FactoryResetChecks
 from .input import InputChecks
 from .lifecycle import LifecycleChecks
 from .home_recovery import HomeRecoveryChecks
 from .recovery import RecoveryChecks
+from .rescue import RescueChecks
 from .rollback import KernelRollbackChecks
 from .session import SessionChecks
 from .shell import ShellChecks
@@ -33,6 +35,8 @@ class FeatureSuiteRunner(
     AccountChecks,
     PublicApplicationChecks,
     InputChecks,
+    FactoryResetChecks,
+    RescueChecks,
     LifecycleChecks,
     HomeRecoveryChecks,
     SessionChecks,

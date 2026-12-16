@@ -125,11 +125,13 @@ executes the installation and desktop acceptance matrix in disposable QEMU
 guests. To test a specific image:
 
 ```bash
-make test ISO=/path/to/AnduinOS.iso ARCH=amd64
+make test ISO=/path/to/AnduinOS.iso ARCH=amd64 JOBS=4
 ```
 
-See [tests/README.md](tests/README.md) for prerequisites, execution details,
-and generated evidence.
+`JOBS=N` (default `1`) runs installation cases in parallel across isolated worker
+processes; `JOBS=4` is recommended on multi-core KVM hosts. See
+[tests/README.md](tests/README.md) for prerequisites, execution details, and
+generated evidence.
 
 `make` can install host build dependencies and creates a real ISO; `make test` runs disposable VM acceptance and requires an image and the prerequisites documented in `tests/README.md`. Neither is a Markdown preview command. The Python unit tests additionally require Pillow (`PIL`), PyGObject (`gi`) and the AT-SPI 2.0 introspection library in the selected Python environment. For those existing unit tests alone, use the command invoked by the make target:
 
