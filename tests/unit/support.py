@@ -346,9 +346,14 @@ class _CaptureConsole:
 class _UploadCaptureConsole(SerialConsole):
     def __init__(self):
         self.scripts = []
+        self.raw_commands = []
 
     def run(self, script, **_options):
         self.scripts.append(script)
+        return CommandResult("", 0)
+
+    def _run_raw(self, command, **_options):
+        self.raw_commands.append(command)
         return CommandResult("", 0)
 
 

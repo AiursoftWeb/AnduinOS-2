@@ -1001,7 +1001,10 @@ class SerialTransportTests(unittest.TestCase):
                     raise TestFailure(result.stderr)
                 return CommandResult(result.stdout, result.returncode)
 
-            with patch.object(console, "_run_inline", side_effect=execute_inline):
+            with (
+                patch.object(console, "_run_inline", side_effect=execute_inline),
+                patch.object(console, "_run_raw", side_effect=execute_inline),
+            ):
                 result = console.run(script)
             self.assertTrue(mounted)
             self.assertEqual("still available\n" * 100, result.stdout)
@@ -1316,13 +1319,52 @@ class SerialTransportTests(unittest.TestCase):
                 "/tmp/anduinos-serial-run-0123456789abcdef0123456789abcdef.sh",
                 0o755,
             )
-        self.assertGreater(len(console.scripts), 1000)
+        self.assertEqual(2, len(console.scripts))
+        self.assertGreater(len(console.raw_commands), 600)
         self.assertLessEqual(max(map(len, console.scripts)), 2048)
+        self.assertLessEqual(max(map(len, console.raw_commands)), 2600)
         self.assertIn(": > ", console.scripts[0])
-        self.assertIn("if [ \"$current\" -eq \"$next\" ]", console.scripts[1])
-        self.assertIn("sha256sum", console.scripts[1])
+        self.assertIn('if [ "$current" -eq "$next" ]', console.scripts[0])
+        self.assertIn("sha256sum", console.scripts[0])
+        # Each data frame uses single-encoded Base64 directly without nested base64.
+        expected_b64 = base64.b64encode(b"X" * 1536).decode("ascii")
+        self.assertIn(expected_b64, console.raw_commands[0])
         self.assertIn("chmod 755", console.scripts[-1])
         self.assertIn("mv ", console.scripts[-1])
+        self.assertIn(".rx.sh", console.scripts[-1])
+
+    def test_upload_single_base64_wire_format_avoids_double_encoding(self):
+        console = SerialConsole(Path("unused"), Path("unused"), timeout=5)
+        sent_wire: list[bytes] = []
+
+        def fake_send(data: bytes) -> None:
+            sent_wire.append(data)
+
+        def fake_read_until(pattern, _timeout):
+            # Extract the end marker from the last wire command and echo rc=0.
+            last = sent_wire[-1].decode("ascii")
+            token = re.search(r"__ANDUINOS_END_([0-9a-f]+)__", last).group(1)
+            return (
+                f"__ANDUINOS_BEGIN_{token}__\n"
+                f"\n__ANDUINOS_END_{token}__:0\n"
+            ).encode("ascii")
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.bin"
+            payload = bytes(range(256)) * 8
+            source.write_bytes(payload)
+            with (
+                patch.object(console, "_send", side_effect=fake_send),
+                patch.object(console, "_read_until", side_effect=fake_read_until),
+            ):
+                console.upload(source, "/run/payload.bin", 0o644)
+
+        # Setup + 2 raw frames (1536 + 512 bytes) + finalize = 4 commands total.
+        self.assertEqual(4, len(sent_wire))
+        first_frame_wire = sent_wire[1].decode("ascii")
+        self.assertIn(base64.b64encode(payload[:1536]).decode("ascii"), first_frame_wire)
+        self.assertNotIn("base64 -d | /bin/bash", first_frame_wire)
+        self.assertLess(len(first_frame_wire), 2600)
 
     def test_download_retries_a_frame_contaminated_by_kernel_console_output(self):
         payload = bytes(range(256)) * 300

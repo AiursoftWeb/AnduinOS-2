@@ -53,7 +53,7 @@ _DOWNLOAD_CHUNK_BYTES = 24 * 1024
 _DOWNLOAD_FRAME_ATTEMPTS = 8
 _DOWNLOAD_FILE_ATTEMPTS = 3
 _DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024
-_UPLOAD_CHUNK_BYTES = 768
+_UPLOAD_CHUNK_BYTES = 1536
 _UPLOAD_FRAME_ATTEMPTS = 4
 _INLINE_SCRIPT_MAX_BYTES = 2048
 
@@ -335,10 +335,43 @@ class SerialConsole:
     ) -> CommandResult:
         """Run one script that is safely below the guest TTY input limit."""
 
+        payload = base64.b64encode(script.encode("utf-8")).decode("ascii")
+        return self._execute_shell_line(
+            f"printf '%s' '{payload}' | base64 -d | /bin/bash",
+            label=script.splitlines()[0] if script else "",
+            timeout=timeout,
+            check=check,
+        )
+
+    def _run_raw(
+        self,
+        command: str,
+        *,
+        timeout: float | None = None,
+        check: bool = True,
+    ) -> CommandResult:
+        """Run one pre-validated pure-ASCII shell line without extra Base64."""
+
+        if "\n" in command or "\r" in command:
+            raise ValueError("Raw serial command must be a single line")
+        return self._execute_shell_line(
+            command,
+            label=command.split(" ", 1)[0],
+            timeout=timeout,
+            check=check,
+        )
+
+    def _execute_shell_line(
+        self,
+        shell_command: str,
+        *,
+        label: str,
+        timeout: float | None = None,
+        check: bool = True,
+    ) -> CommandResult:
         token = uuid.uuid4().hex
         start = f"__ANDUINOS_BEGIN_{token}__"
         end = f"__ANDUINOS_END_{token}__"
-        payload = base64.b64encode(script.encode("utf-8")).decode("ascii")
         command = (
             # This is a machine protocol, not an interactive line editor.
             # Bash readline can restore/flush terminal input after printing
@@ -346,7 +379,7 @@ class SerialConsole:
             # outer shell (doing so in the decoded child has no effect).
             "set +o emacs; set +o vi; "
             f"printf '{start}\\n'; "
-            f"printf '%s' '{payload}' | base64 -d | /bin/bash; "
+            f"{shell_command}; "
             f"rc=$?; printf '\\n{end}:%s\\n' \"$rc\"\r\n"
         )
         self._send(command.encode("ascii"))
@@ -370,7 +403,7 @@ class SerialConsole:
         result = CommandResult(stdout=stdout, returncode=returncode)
         if check and returncode != 0:
             raise TestFailure(
-                f"Guest command failed with {returncode}: {script.splitlines()[0]}\n"
+                f"Guest command failed with {returncode}: {label}\n"
                 f"{stdout}"
             )
         return result
@@ -381,9 +414,10 @@ class SerialConsole:
         The debug shell still uses a terminal line discipline.  A Base64
         command approaching the canonical input limit can be truncated under
         slow TCG emulation even when the host socket accepted every byte.
-        Keep each command comfortably below that boundary, validate every
-        decoded frame before appending it, and make a repeated frame harmless
-        when its acknowledgement was lost.
+        Install a tiny temporary receiver script once per upload and invoke it
+        with single-encoded Base64 frames comfortably below that boundary,
+        validating every decoded frame's size and SHA-256 before appending it
+        and making a repeated frame harmless when its acknowledgement was lost.
         """
 
         source = source.resolve(strict=True)
@@ -392,13 +426,32 @@ class SerialConsole:
         token = uuid.uuid4().hex
         temporary = f"{destination}.tmp-{token}"
         chunk_file = f"{temporary}.chunk"
+        helper_file = f"{temporary}.rx.sh"
         quoted_temporary = shlex.quote(temporary)
         quoted_chunk = shlex.quote(chunk_file)
+        quoted_helper = shlex.quote(helper_file)
         quoted_destination = shlex.quote(destination)
         self.run(
             "set -e\n"
-            f"rm -f {quoted_chunk}\n"
-            f": > {quoted_temporary}"
+            f"rm -f {quoted_chunk} {quoted_helper}\n"
+            f": > {quoted_temporary}\n"
+            f"cat <<'__ANDUINOS_RX__' > {quoted_helper}\n"
+            "#!/bin/bash\n"
+            "set -euo pipefail\n"
+            "target=\"$1\" frame=\"$2\" offset=\"$3\" next=\"$4\" count=\"$5\" expected=\"$6\" data=\"$7\"\n"
+            "current=$(stat -c %s \"$target\")\n"
+            "if [ \"$current\" -eq \"$next\" ]; then exit 0; fi\n"
+            "test \"$current\" -eq \"$offset\"\n"
+            "rm -f \"$frame\"\n"
+            "printf '%s' \"$data\" | base64 -d > \"$frame\"\n"
+            "test \"$(stat -c %s \"$frame\")\" -eq \"$count\"\n"
+            "observed=$(sha256sum \"$frame\" | cut -d' ' -f1)\n"
+            "test \"$observed\" = \"$expected\"\n"
+            "cat \"$frame\" >> \"$target\"\n"
+            "rm -f \"$frame\"\n"
+            "test \"$(stat -c %s \"$target\")\" -eq \"$next\"\n"
+            "__ANDUINOS_RX__\n"
+            f"chmod 700 {quoted_helper}"
         )
         try:
             offset = 0
@@ -407,30 +460,15 @@ class SerialConsole:
                     data = base64.b64encode(chunk).decode("ascii")
                     digest = hashlib.sha256(chunk).hexdigest()
                     next_offset = offset + len(chunk)
-                    script = (
-                        "set -euo pipefail\n"
-                        f"target={quoted_temporary}\n"
-                        f"frame={quoted_chunk}\n"
-                        f"offset={offset}\n"
-                        f"next={next_offset}\n"
-                        f"count={len(chunk)}\n"
-                        f"expected={digest}\n"
-                        "current=$(stat -c %s \"$target\")\n"
-                        "if [ \"$current\" -eq \"$next\" ]; then exit 0; fi\n"
-                        "test \"$current\" -eq \"$offset\"\n"
-                        "rm -f \"$frame\"\n"
-                        f"printf '%s' '{data}' | base64 -d > \"$frame\"\n"
-                        "test \"$(stat -c %s \"$frame\")\" -eq \"$count\"\n"
-                        "observed=$(sha256sum \"$frame\" | cut -d' ' -f1)\n"
-                        "test \"$observed\" = \"$expected\"\n"
-                        "cat \"$frame\" >> \"$target\"\n"
-                        "rm -f \"$frame\"\n"
-                        "test \"$(stat -c %s \"$target\")\" -eq \"$next\""
+                    command = (
+                        f"/bin/bash {quoted_helper} {quoted_temporary} "
+                        f"{quoted_chunk} {offset} {next_offset} "
+                        f"{len(chunk)} {digest} {data}"
                     )
                     last_error: Exception | None = None
                     for _attempt in range(_UPLOAD_FRAME_ATTEMPTS):
                         try:
-                            result = self.run(script, check=False)
+                            result = self._run_raw(command, check=False)
                         except ProtocolError as error:
                             last_error = error
                             continue
@@ -449,6 +487,7 @@ class SerialConsole:
                 "set -euo pipefail\n"
                 f"target={quoted_temporary}\n"
                 f"destination={quoted_destination}\n"
+                f"rm -f {quoted_helper} {quoted_chunk}\n"
                 f"test \"$(stat -c %s \"$target\")\" -eq {size}\n"
                 "observed=$(sha256sum \"$target\" | cut -d' ' -f1)\n"
                 f"test \"$observed\" = {expected_sha256}\n"
@@ -457,7 +496,7 @@ class SerialConsole:
             )
         except BaseException:
             self.run(
-                f"rm -f {quoted_temporary} {quoted_chunk}",
+                f"rm -f {quoted_temporary} {quoted_chunk} {quoted_helper}",
                 check=False,
             )
             raise
