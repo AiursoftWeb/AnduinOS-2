@@ -47,7 +47,7 @@ help:
 	@echo "  make bootstrap                    Validate environment and deps"
 	@echo "  make buildtorrent                 Generate torrents for dist/*.iso"
 	@echo "  make test                         Test the newest ISO in dist/"
-	@echo "  make test ISO=... ARCH=...        Test an explicit ISO"
+	@echo "  make test ISO=... ARCH=... JOBS=4 Test an explicit ISO in parallel"
 
 bootstrap:
 	@if [ "$$(id -u)" -eq 0 ]; then \
@@ -147,6 +147,7 @@ test:
 		esac; \
 	fi; \
 	python3 tests/run.py --iso "$$iso" --arch "$$arch" \
+		$(if $(JOBS),--jobs '$(JOBS)') \
 		$(TEST_ARGS)
 
 clean:
