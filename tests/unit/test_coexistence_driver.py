@@ -143,6 +143,7 @@ class ManualSmallDiskWiringTests(unittest.TestCase):
             "click": Mock(),
             "wait_page": Mock(),
             "find": Mock(),
+            "find_optional": Mock(return_value=None),
             "dump_accessibility": Mock(),
             "assert_automatic_disk_layout": Mock(),
             "confirm_unencrypted_installation": Mock(),
@@ -155,6 +156,42 @@ class ManualSmallDiskWiringTests(unittest.TestCase):
                 {"disk_gib": 23}, Path("/tmp/evidence")
             )
         self.assertEqual(added, [1024, 21 * 1024])
+        clicked = [call.args[0] for call in namespace["click"].call_args_list]
+        self.assertNotIn("edit_storage", clicked)
+
+    def test_manual_small_disk_clicks_edit_tab_on_legacy_two_tab_layout(self):
+        source = INSTALLER_SOURCE
+        tree = ast.parse(source.read_text())
+        function = next(node for node in tree.body
+                        if isinstance(node, ast.FunctionDef)
+                        and node.name == "configure_manual_small_disk")
+        namespace = {
+            "__name__": "assertions.guest.ui.installer",
+            "__package__": "assertions.guest.ui",
+            "__spec__": None,
+            "Path": SimpleNamespace(home=lambda: Path("/tmp")),
+            "assert_toggle": Mock(),
+            "enabled": lambda _node: False,
+            "control": lambda _key: SimpleNamespace(enabled=True),
+            "UiFailure": UiFailure,
+            "event": Mock(),
+            "set_toggle": Mock(),
+            "click": Mock(),
+            "wait_page": Mock(),
+            "find": Mock(),
+            "find_optional": Mock(return_value=object()),
+            "dump_accessibility": Mock(),
+            "assert_automatic_disk_layout": Mock(),
+            "confirm_unencrypted_installation": Mock(),
+        }
+        with patch.object(coexistence_ui, "add_partition_with_size"):
+            exec(compile(ast.Module(body=[function], type_ignores=[]),
+                         str(source), "exec"), namespace)
+            namespace["configure_manual_small_disk"](
+                {"disk_gib": 23}, Path("/tmp/evidence")
+            )
+        clicked = [call.args[0] for call in namespace["click"].call_args_list]
+        self.assertIn("edit_storage", clicked)
 
 
 class StoreSearchRetryTests(unittest.TestCase):

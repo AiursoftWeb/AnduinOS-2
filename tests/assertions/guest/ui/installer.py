@@ -479,7 +479,8 @@ def configure_manual_small_disk(config: dict[str, object], evidence: Path) -> No
     set_toggle("manual_strategy", True)
     click("next")
     wait_page("advanced_storage")
-    click("edit_storage")
+    if find_optional("edit_storage", 1.0) is not None:
+        click("edit_storage")
     click("initialize_gpt")
     click("confirm_initialize_gpt")
 
