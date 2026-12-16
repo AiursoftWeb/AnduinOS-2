@@ -1560,6 +1560,8 @@ runuser() {{ printf '0\\n'; }}
             )
 
             evidence = base.verify_integrity()
+            self.assertEqual("full", evidence["mode"])
+            self.assertEqual("verified-immutable", evidence["state"])
             self.assertEqual(base.disk_sha256, evidence["disk_sha256"])
 
             disk.chmod(0o600)
@@ -1571,6 +1573,125 @@ runuser() {{ printf '0\\n'; }}
             disk.chmod(0o400)
             with self.assertRaisesRegex(TestFailure, "content changed"):
                 base.verify_integrity()
+
+    def test_metadata_base_integrity_skips_rehash_but_rejects_stat_and_mode_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            disk = root / "target.qcow2"
+            variables = root / "uefi-vars.fd"
+            disk.write_bytes(b"qcow2-base-contents")
+            variables.write_bytes(b"uefi-vars-contents")
+            disk.chmod(0o400)
+            variables.chmod(0o400)
+            disk_stat = disk.stat()
+            variables_stat = variables.stat()
+            scenario = TestMatrix.load(ROOT / "cases/install.json").scenarios[0]
+            base = PromotedBase(
+                identity="fast-base",
+                architecture=Architecture.AMD64,
+                scenario=scenario,
+                disk=disk,
+                variables=variables,
+                config=SimpleNamespace(),
+                boot_files=InstalledBootFiles("/boot/vmlinuz", "/boot/initrd"),
+                disk_sha256=hashlib.sha256(disk.read_bytes()).hexdigest(),
+                disk_size_bytes=disk_stat.st_size,
+                disk_mtime_ns=disk_stat.st_mtime_ns,
+                variables_sha256=hashlib.sha256(variables.read_bytes()).hexdigest(),
+                variables_size_bytes=variables_stat.st_size,
+                variables_mtime_ns=variables_stat.st_mtime_ns,
+                manifest=root / "manifest.json",
+                lock_path=root / "base.lock",
+            )
+
+            with (
+                patch("framework.base._check_qcow2") as check_qcow2,
+                patch("framework.base._sha256") as sha256_mock,
+            ):
+                evidence = base.verify_integrity(full=False)
+                check_qcow2.assert_not_called()
+                sha256_mock.assert_not_called()
+
+            self.assertEqual("metadata", evidence["mode"])
+            self.assertEqual("verified-immutable-metadata", evidence["state"])
+            self.assertEqual(base.disk_sha256, evidence["expected_disk_sha256"])
+            self.assertEqual(
+                base.variables_sha256,
+                evidence["expected_variables_sha256"],
+            )
+
+            # Making the backing disk writable must fail fast even in metadata mode.
+            disk.chmod(0o600)
+            with self.assertRaisesRegex(TestFailure, "became writable"):
+                base.verify_integrity(full=False)
+            disk.chmod(0o400)
+
+            # Changing mtime_ns on UEFI variables must fail fast in metadata mode.
+            variables.chmod(0o600)
+            os.utime(
+                variables,
+                ns=(variables_stat.st_atime_ns, variables_stat.st_mtime_ns + 1_000_000),
+            )
+            variables.chmod(0o400)
+            with self.assertRaisesRegex(TestFailure, "UEFI variables modification time"):
+                base.verify_integrity(full=False)
+
+    def test_per_suite_integrity_uses_metadata_and_final_check_uses_full_hash(self):
+        from contextlib import contextmanager
+        from business.acceptance import _record_final_base_integrity
+        from business.desktop.runner import FeatureSuiteRunner
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            suite_artifacts = root / "suite"
+            case_artifacts = root / "case"
+            suite_artifacts.mkdir()
+            case_artifacts.mkdir()
+
+            @contextmanager
+            def fake_lock():
+                yield
+
+            base = Mock()
+            base.locked = fake_lock
+            base.verify_integrity.return_value = {
+                "state": "verified-immutable-metadata",
+                "mode": "metadata",
+            }
+            FeatureSuiteRunner._record_base_integrity(base, suite_artifacts, "before")
+            base.verify_integrity.assert_called_once_with(full=False)
+            before_doc = json.loads(
+                (suite_artifacts / "base-integrity-before.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual("metadata", before_doc["mode"])
+
+            base.verify_integrity.reset_mock()
+            base.verify_integrity.return_value = {
+                "state": "verified-immutable",
+                "mode": "full",
+            }
+            _record_final_base_integrity(base, case_artifacts)
+            base.verify_integrity.assert_called_once_with(full=True)
+            final_doc = json.loads(
+                (case_artifacts / "base-integrity-final.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual("full", final_doc["mode"])
+
+            # Final verification failure must record failure evidence and propagate.
+            base.verify_integrity.reset_mock()
+            base.verify_integrity.side_effect = TestFailure("base bit flip")
+            with self.assertRaisesRegex(TestFailure, "base bit flip"):
+                _record_final_base_integrity(base, case_artifacts)
+            self.assertIn(
+                "TestFailure: base bit flip",
+                (case_artifacts / "base-integrity-final-failure.txt").read_text(
+                    encoding="utf-8"
+                ),
+            )
 
     def test_promoted_base_cleanup_discards_disk_and_uefi_variables(self):
         with tempfile.TemporaryDirectory() as directory:

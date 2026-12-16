@@ -197,6 +197,8 @@ def main(argv: list[str] | None = None) -> int:
                                         suite_result.seconds,
                                         suite_result.error,
                                     )
+                                if base is not None:
+                                    _record_final_base_integrity(base, result.artifacts)
                             else:
                                 for suite in source_suites:
                                     error = f"Not run: source installation {scenario.id} failed: {result.error}"
@@ -560,6 +562,24 @@ def _preflight(architecture, selected, overrides, suites=()) -> None:
                 f"Firmware {scenario.firmware.value}: {selection.code}; "
                 f"VARS template: {selection.variables_template}"
             )
+
+
+def _record_final_base_integrity(base, artifacts: Path) -> None:
+    """Verify byte-for-byte base integrity once after all dependent overlays stop."""
+
+    try:
+        with base.locked():
+            evidence = base.verify_integrity(full=True)
+    except Exception as error:
+        (artifacts / "base-integrity-final-failure.txt").write_text(
+            f"{type(error).__name__}: {error}\n",
+            encoding="utf-8",
+        )
+        raise
+    (artifacts / "base-integrity-final.json").write_text(
+        json.dumps(evidence, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
 
 def _blocked_suite_result(
