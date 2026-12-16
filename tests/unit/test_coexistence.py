@@ -599,6 +599,22 @@ class CoexistenceUiTests(unittest.TestCase):
         self.installer.confirm_unencrypted_installation.assert_called_once()
         self.installer.wait_page.assert_called_with("user")
 
+    def test_single_view_manual_storage_skips_absent_edit_tab(self):
+        self.core.find_optional.return_value = None
+        self.assertTrue(self.configure("a"))
+        clicked = [c.args[0] for c in self.core.click.call_args_list]
+        self.assertNotIn("edit_storage", clicked)
+        self.assertIn("initialize_gpt", clicked)
+
+    def test_legacy_two_tab_manual_storage_clicks_edit_tab_when_present(self):
+        self.core.find_optional.side_effect = (
+            lambda key, *_args, **_kwargs: object() if key == "edit_storage" else None
+        )
+        self.assertTrue(self.configure("a"))
+        clicked = [c.args[0] for c in self.core.click.call_args_list]
+        self.assertIn("edit_storage", clicked)
+        self.assertIn("initialize_gpt", clicked)
+
     def test_b_independent_preserves_table_and_selects_a_new_esp(self):
         self.assertTrue(self.configure("b-separate"))
         self.assertNotIn("initialize_gpt", [c.args[0] for c in self.core.click.call_args_list])

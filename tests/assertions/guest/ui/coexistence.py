@@ -437,7 +437,8 @@ def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
     set_toggle("manual_strategy", True)
     click("next")
     wait_page("advanced_storage")
-    click("edit_storage")
+    if find_optional("edit_storage", 1.0) is not None:
+        click("edit_storage")
     if stage == "a":
         click("initialize_gpt")
         click("confirm_initialize_gpt")
