@@ -299,8 +299,10 @@ class FeatureSuiteRunner(
         base: PromotedBase,
         artifacts: Path,
         phase: str,
+        *,
+        full: bool = False,
     ) -> None:
-        evidence = base.verify_integrity()
+        evidence = base.verify_integrity(full=full)
         (artifacts / f"base-integrity-{phase}.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",

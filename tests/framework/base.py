@@ -80,8 +80,14 @@ class PromotedBase:
         )
         return QemuVm(config)
 
-    def verify_integrity(self) -> dict[str, object]:
-        """Prove that the published backing files stayed byte-for-byte immutable."""
+    def verify_integrity(self, *, full: bool = True) -> dict[str, object]:
+        """Prove that the published backing files stayed immutable.
+
+        When ``full`` is False, perform O(1) metadata and read-only permission
+        checks on the ``0400`` backing files (used before/after each overlay
+        suite). When ``full`` is True (used at promotion and once before base
+        cleanup), also run ``qemu-img check`` and full SHA-256 verification.
+        """
 
         disk_stat = _immutable_file_stat(self.disk, "installation base")
         if disk_stat.st_size != self.disk_size_bytes:
@@ -94,16 +100,8 @@ class PromotedBase:
                 "Immutable installation base modification time changed: "
                 f"expected {self.disk_mtime_ns}, observed {disk_stat.st_mtime_ns}"
             )
-        qcow2 = _check_qcow2(self.disk)
-        observed_disk_sha256 = _sha256(self.disk)
-        if observed_disk_sha256 != self.disk_sha256:
-            raise TestFailure(
-                "Immutable installation base content changed: "
-                f"expected SHA-256 {self.disk_sha256}, observed "
-                f"{observed_disk_sha256}"
-            )
 
-        observed_variables_sha256 = None
+        variables_stat = None
         if self.variables is not None:
             variables_stat = _immutable_file_stat(
                 self.variables,
@@ -118,6 +116,36 @@ class PromotedBase:
                     "Immutable installation-base UEFI variables modification "
                     "time changed"
                 )
+
+        if not full:
+            return {
+                "state": "verified-immutable-metadata",
+                "mode": "metadata",
+                "disk": str(self.disk),
+                "disk_size_bytes": disk_stat.st_size,
+                "disk_mtime_ns": disk_stat.st_mtime_ns,
+                "expected_disk_sha256": self.disk_sha256,
+                "variables": str(self.variables) if self.variables is not None else None,
+                "variables_size_bytes": (
+                    variables_stat.st_size if variables_stat is not None else None
+                ),
+                "variables_mtime_ns": (
+                    variables_stat.st_mtime_ns if variables_stat is not None else None
+                ),
+                "expected_variables_sha256": self.variables_sha256,
+            }
+
+        qcow2 = _check_qcow2(self.disk)
+        observed_disk_sha256 = _sha256(self.disk)
+        if observed_disk_sha256 != self.disk_sha256:
+            raise TestFailure(
+                "Immutable installation base content changed: "
+                f"expected SHA-256 {self.disk_sha256}, observed "
+                f"{observed_disk_sha256}"
+            )
+
+        observed_variables_sha256 = None
+        if self.variables is not None:
             observed_variables_sha256 = _sha256(self.variables)
             if observed_variables_sha256 != self.variables_sha256:
                 raise TestFailure(
@@ -126,8 +154,10 @@ class PromotedBase:
 
         return {
             "state": "verified-immutable",
+            "mode": "full",
             "disk": str(self.disk),
             "disk_size_bytes": disk_stat.st_size,
+            "disk_mtime_ns": disk_stat.st_mtime_ns,
             "disk_sha256": observed_disk_sha256,
             "qcow2_check": qcow2,
             "variables": str(self.variables) if self.variables is not None else None,
