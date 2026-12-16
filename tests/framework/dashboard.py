@@ -66,7 +66,10 @@ class AcceptanceDashboard:
         stream: TextIO = sys.stdout,
         live: bool | None = None,
         refresh_seconds: float = 1.0,
+        workers: int = 1,
     ):
+        if workers < 1:
+            raise ValueError("Acceptance dashboard workers must be at least 1")
         if len(identifiers) != len(set(identifiers)):
             raise ValueError("Acceptance case identifiers must be unique")
         declared_suites = suites or {}
@@ -103,6 +106,7 @@ class AcceptanceDashboard:
         self.artifacts = artifacts
         self.stream = stream
         self.refresh_seconds = refresh_seconds
+        self.workers = workers
         terminal_columns = shutil.get_terminal_size((110, 30)).columns
         supports_live = (
             bool(getattr(stream, "isatty", lambda: False)())
@@ -119,6 +123,8 @@ class AcceptanceDashboard:
         self._closed = False
         self._active_identifier: str | None = None
         self._active_suite: str | None = None
+        self._case_slots: dict[str, int] = {}
+        self._active_suites: dict[str, str] = {}
         self._output_available = True
 
     def start(self) -> None:
@@ -142,6 +148,14 @@ class AcceptanceDashboard:
             )
             self._thread.start()
 
+    def assign_worker(self, identifier: str, worker: int) -> None:
+        if worker < 1:
+            raise ValueError("Worker slot must be at least 1")
+        with self._lock:
+            if identifier not in self.cases:
+                raise KeyError(identifier)
+            self._case_slots[identifier] = worker
+
     def begin(self, identifier: str) -> None:
         with self._lock:
             case = self.cases[identifier]
@@ -158,6 +172,7 @@ class AcceptanceDashboard:
             suite = self._suite(case, suite_identifier)
             self._active_identifier = identifier
             self._active_suite = suite_identifier
+            self._active_suites[identifier] = suite_identifier
             suite.state = "running"
             suite.phase = "Starting suite"
             suite.started_at = time.monotonic()
@@ -273,7 +288,21 @@ class AcceptanceDashboard:
             case.seconds = seconds
             case.error = error
             case.phase = "All assertions passed" if status == "passed" else error
-            self._changed(case)
+            if not self.live:
+                self._write_plain(case)
+                self._flush_output()
+            self._case_slots.pop(identifier, None)
+            self._active_suites.pop(identifier, None)
+            if self._active_identifier == identifier and self._case_slots:
+                next_case, _slot = min(
+                    self._case_slots.items(),
+                    key=lambda item: item[1],
+                )
+                self._active_identifier = next_case
+                self._active_suite = self._active_suites.get(next_case)
+            if self.live:
+                self._render_locked()
+                self._flush_output()
 
     def case_result(self, identifier: str) -> dict[str, object]:
         """Return the aggregate case verdict and its declared suites."""
@@ -424,22 +453,31 @@ class AcceptanceDashboard:
         suites = sum(len(case.suites or {}) for case in self.cases.values())
         checks = sum(len(suite.checks or {}) for case in self.cases.values()
                      for suite in (case.suites or {}).values())
+        workers_line = f"Workers: {self.workers}\n" if self.workers > 1 else ""
         self._write_output(
             "AnduinOS ISO Acceptance\n"
             f"ISO: {self.iso}\n"
             f"Architecture: {self.architecture}\n"
+            f"{workers_line}"
             f"Acceptance cases: {len(self.cases)}\n"
             f"Suites: {suites}\n"
             f"Checks: {checks}\n"
         )
+
+    def _worker_prefix(self, case: CaseView) -> str:
+        if self.workers <= 1:
+            return ""
+        slot = self._case_slots.get(case.identifier)
+        return f"[W{slot}] " if slot is not None else ""
 
     def _write_plain(self, case: CaseView) -> None:
         icon, label, _color = self._STYLE[case.state]
         elapsed = _duration(time.monotonic() - self.started_at)
         duration = self._case_duration(case)
         phase = case.phase.replace("\n", " | ")
+        prefix = self._worker_prefix(case)
         self._write_output(
-            f"[{elapsed}] {icon} {label:<11} {case.identifier} "
+            f"[{elapsed}] {prefix}{icon} {label:<11} {case.identifier} "
             f"({duration}) — {phase}\n"
         )
 
@@ -448,8 +486,9 @@ class AcceptanceDashboard:
         elapsed = _duration(time.monotonic() - self.started_at)
         duration = self._suite_duration(suite)
         phase = suite.phase.replace("\n", " | ")
+        prefix = self._worker_prefix(case)
         self._write_output(
-            f"[{elapsed}]   {icon} {label:<11} {case.identifier} / "
+            f"[{elapsed}] {prefix}  {icon} {label:<11} {case.identifier} / "
             f"{suite.identifier} ({duration}) — {phase}\n"
         )
 
@@ -463,8 +502,9 @@ class AcceptanceDashboard:
         elapsed = _duration(time.monotonic() - self.started_at)
         duration = self._check_duration(check)
         detail = check.detail.replace("\n", " | ")
+        prefix = self._worker_prefix(case)
         self._write_output(
-            f"[{elapsed}]     {icon} {label:<11} {case.identifier} / "
+            f"[{elapsed}] {prefix}    {icon} {label:<11} {case.identifier} / "
             f"{suite.identifier} / {check.identifier} ({duration}) — {detail}\n"
         )
 

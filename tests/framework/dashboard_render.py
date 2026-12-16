@@ -112,12 +112,65 @@ def _case_panel(dashboard, width: int, height: int) -> list[str]:
         if stage is None:
             stage = ("CHECKING USB" if is_usb else "TESTING" if verdict_state == "passed"
                      else "INSTALLING")
-        prefix = f"{'▶' if selected else ' '} {icon} "
+        slot = (
+            dashboard._case_slots.get(case.identifier)
+            if dashboard.workers > 1 and state == "running"
+            else None
+        )
+        badge = f"[W{slot}] " if slot is not None else ""
+        prefix = f"{'▶' if selected else ' '} {icon} {badge}"
         if compact:
             rows.append(_cell(f"{prefix}{stage} · {case.identifier}", width, color, selected))
         else:
             rows.append(_cell(f"{prefix}{case.identifier}", width, color, selected))
             rows.append(_cell(f"    {stage} · {kind} {verdict} · Suites {progress}", width, color, selected))
+    return _pad(rows, width, height)
+
+
+def _workers_panel(dashboard, width: int, height: int) -> list[str]:
+    active_slots = sorted(
+        dashboard._case_slots.items(),
+        key=lambda item: item[1],
+    )
+    rows = [_cell(f" Active workers ({len(active_slots)}/{dashboard.workers})", width)]
+    if not active_slots:
+        rows.append(_cell(" Waiting for worker slots", width))
+        return _pad(rows, width, height)
+    for case_id, slot in active_slots[: max(0, height - 1)]:
+        case = dashboard.cases[case_id]
+        state = case_state(case)
+        icon = dashboard._STYLE[state][0]
+        color = _color(dashboard, state)
+        selected = case_id == dashboard._active_identifier
+        suite_id = dashboard._active_suites.get(case_id)
+        suite = (case.suites or {}).get(suite_id) if suite_id else None
+        running_check = (
+            next(
+                (
+                    check.identifier
+                    for check in (suite.checks or {}).values()
+                    if check.state == "running"
+                ),
+                None,
+            )
+            if suite is not None
+            else None
+        )
+        duration = dashboard._case_duration(case)
+        if suite is not None and running_check is not None:
+            summary = f"{suite.identifier} · {running_check}"
+        elif suite is not None:
+            summary = f"{suite.identifier} · {suite.phase}"
+        else:
+            summary = case.phase
+        rows.append(
+            _cell(
+                f" W{slot} {icon} {case_id} · {summary} ({duration})",
+                width,
+                color,
+                selected,
+            )
+        )
     return _pad(rows, width, height)
 
 
@@ -208,41 +261,89 @@ def render_dashboard(dashboard: AcceptanceDashboard, terminal) -> str:
         summary = ["AnduinOS ISO Acceptance", "Enlarge terminal for three panels",
                    f"Case: {active.identifier if active else 'waiting'}",
                    f"Suite: {suite.identifier if suite else 'none'}",
-                   f"Check: {visible[0].identifier if visible else 'waiting'}",
-                   f"Checks {complete}/{len(all_checks)} · ✗ {failed} · ⊘ {blocked} · {clock}",
-                   f"Artifacts: {dashboard.artifacts}"]
+                   f"Check: {visible[0].identifier if visible else 'waiting'}"]
+        if dashboard.workers > 1:
+            summary.append(
+                f"Workers: {len(dashboard._case_slots)}/{dashboard.workers} active"
+            )
+        summary.extend([
+            f"Checks {complete}/{len(all_checks)} · ✗ {failed} · ⊘ {blocked} · {clock}",
+            f"Artifacts: {dashboard.artifacts}",
+        ])
         return "\n".join(_fit(line, width) for line in summary[:max(1, terminal.lines - 1)])
     body_height = terminal.lines - 10
+    workers_meta = (
+        f" · Workers: {len(dashboard._case_slots)}/{dashboard.workers} active"
+        if dashboard.workers > 1
+        else ""
+    )
     lines = ["┌" + "─" * inner + "┐",
              "│" + _cell(" AnduinOS ISO Acceptance", inner) + "│",
              "│" + _cell(f" ISO: {dashboard.iso.name}", inner) + "│",
-             "│" + _cell(f" Arch: {dashboard.architecture} · Cases: {len(dashboard.cases)} · Suites: {len(all_suites)} · Checks: {len(all_checks)}", inner) + "│"]
+             "│" + _cell(f" Arch: {dashboard.architecture}{workers_meta} · Cases: {len(dashboard.cases)} · Suites: {len(all_suites)} · Checks: {len(all_checks)}", inner) + "│"]
     if width >= _WIDE_COLUMNS:
         left = max(46, min(64, inner * 2 // 5))
         right = inner - left - 1
         suite_count = len(active.suites or {}) if active is not None else 0
-        top_height = min(max(3, suite_count + 2), max(3, body_height // 2))
-        bottom_height = body_height - top_height - 1
         left_rows = _case_panel(dashboard, left, body_height)
-        top = _suite_panel(dashboard, active, right, top_height)
-        bottom = _check_panel(dashboard, active, suite, right, bottom_height)
         lines.append("├" + "─" * left + "┬" + "─" * right + "┤")
-        for index, row in enumerate(left_rows):
-            if index == top_height:
-                lines.append("│" + row + "├" + "─" * right + "┤")
-            else:
-                detail = top[index] if index < top_height else bottom[index - top_height - 1]
-                lines.append("│" + row + "│" + detail + "│")
+        if dashboard.workers > 1 and body_height >= 10:
+            workers_height = max(2, min(dashboard.workers + 1, body_height // 3))
+            remaining = body_height - workers_height - 2
+            top_height = max(2, min(max(2, suite_count + 2), remaining // 2))
+            bottom_height = remaining - top_height
+            workers_rows = _workers_panel(dashboard, right, workers_height)
+            top = _suite_panel(dashboard, active, right, top_height)
+            bottom = _check_panel(dashboard, active, suite, right, bottom_height)
+            first_div = workers_height
+            second_div = workers_height + 1 + top_height
+            for index, row in enumerate(left_rows):
+                if index in (first_div, second_div):
+                    lines.append("│" + row + "├" + "─" * right + "┤")
+                elif index < first_div:
+                    lines.append("│" + row + "│" + workers_rows[index] + "│")
+                elif index < second_div:
+                    lines.append("│" + row + "│" + top[index - first_div - 1] + "│")
+                else:
+                    lines.append("│" + row + "│" + bottom[index - second_div - 1] + "│")
+        else:
+            top_height = min(max(3, suite_count + 2), max(3, body_height // 2))
+            bottom_height = body_height - top_height - 1
+            top = _suite_panel(dashboard, active, right, top_height)
+            bottom = _check_panel(dashboard, active, suite, right, bottom_height)
+            for index, row in enumerate(left_rows):
+                if index == top_height:
+                    lines.append("│" + row + "├" + "─" * right + "┤")
+                else:
+                    detail = top[index] if index < top_height else bottom[index - top_height - 1]
+                    lines.append("│" + row + "│" + detail + "│")
         lines.append("├" + "─" * left + "┴" + "─" * right + "┤")
     else:
         # Stack the same panels; window each list around its active item.
-        case_height = max(2, min(2 + 2 * len(dashboard.cases), (body_height - 2) // 3))
         suite_count = len(active.suites or {}) if active is not None else 0
-        suite_height = max(2, min(2 + suite_count, (body_height - case_height - 2) // 2))
-        check_height = body_height - case_height - suite_height - 2
-        for rows in (_case_panel(dashboard, inner, case_height),
-                     _suite_panel(dashboard, active, inner, suite_height),
-                     _check_panel(dashboard, active, suite, inner, check_height)):
+        if dashboard.workers > 1 and body_height >= 12:
+            available = body_height - 3
+            workers_height = max(2, min(dashboard.workers + 1, available // 4))
+            rest = available - workers_height
+            case_height = max(2, min(2 + 2 * len(dashboard.cases), rest // 3))
+            suite_height = max(2, min(2 + suite_count, (rest - case_height) // 2))
+            check_height = rest - case_height - suite_height
+            panels = (
+                _workers_panel(dashboard, inner, workers_height),
+                _case_panel(dashboard, inner, case_height),
+                _suite_panel(dashboard, active, inner, suite_height),
+                _check_panel(dashboard, active, suite, inner, check_height),
+            )
+        else:
+            case_height = max(2, min(2 + 2 * len(dashboard.cases), (body_height - 2) // 3))
+            suite_height = max(2, min(2 + suite_count, (body_height - case_height - 2) // 2))
+            check_height = body_height - case_height - suite_height - 2
+            panels = (
+                _case_panel(dashboard, inner, case_height),
+                _suite_panel(dashboard, active, inner, suite_height),
+                _check_panel(dashboard, active, suite, inner, check_height),
+            )
+        for rows in panels:
             lines.append("├" + "─" * inner + "┤")
             lines.extend("│" + row + "│" for row in rows)
         lines.append("├" + "─" * inner + "┤")

@@ -24,6 +24,11 @@ from framework.qemu import PERSISTENT_LIVE_FREE_SPACE_GIB, resolve_qemu
 from framework.reporting import write_junit_report
 from framework.spice_input import SpiceInputClient
 from .install import RunnerOptions, ScenarioRunner, scenario_check_ids
+from .parallel import (
+    run_scenario_with_suites,
+    run_scenarios_parallel,
+    schedule_scenarios,
+)
 from framework.storage import (
     DEFAULT_RAMDISK_THRESHOLD_GIB,
     GIB,
@@ -39,6 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     dashboard = None
     try:
+        if args.jobs < 1:
+            raise ConfigurationError("--jobs must be at least 1")
         root = Path(__file__).parents[1]
         matrix = TestMatrix.load(root / "cases/install.json")
         registry = FeatureSuiteRegistry.load(root / "cases/desktop.json", matrix)
@@ -70,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         if any(suite.id == 'installation' for suite in suites):
             raise ConfigurationError("Desktop suite ID 'installation' is reserved")
         installation_cases = () if args.live_usb_only else selected
+        effective_jobs = min(args.jobs, max(1, len(installation_cases)))
         installation_suites = {
             scenario.id: {
                 'installation': scenario_check_ids(scenario),
@@ -87,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
             suites={**({USB_CASE_ID: usb_suites} if usb_suites else {}),
                     **installation_suites},
             live=False if args.no_tui else None,
+            workers=effective_jobs,
         )
         dashboard.start()
         usb_records = []
@@ -120,6 +129,7 @@ def main(argv: list[str] | None = None) -> int:
             matrix,
             additional_disk_bytes=persistent_live_bytes,
             artifacts_root=artifacts_root,
+            jobs=effective_jobs,
         )
         assert_disk_storage_ready(
             options.disk_storage,
@@ -127,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
             filesystem_reserve_gib=options.free_space_reserve_gib,
             memory_mib=options.memory_mib,
             additional_bytes=persistent_live_bytes,
+            jobs=effective_jobs,
         )
         options.artifacts_root.mkdir(parents=True, exist_ok=False)
         prepare_disk_storage(options.disk_storage)
@@ -135,19 +146,11 @@ def main(argv: list[str] | None = None) -> int:
                 f"Target disks: {options.disk_storage.backend} at "
                 f"{options.disk_storage.root} ({options.disk_storage.reason})"
             )
-            def install_phase(case_id: str, message: str) -> None:
-                dashboard.phase(case_id, message)
-                dashboard.suite_phase(case_id, 'installation', message)
-
-            runner = ScenarioRunner(
-                inspection,
-                architecture,
-                matrix.defaults,
-                options,
-                status_callback=install_phase,
-                check_callback=lambda case_id, check_id, state, detail: dashboard.suite_check(
-                    case_id, 'installation', check_id, state, detail),
-            )
+            if effective_jobs > 1:
+                print(
+                    f"Parallel scenario workers: {effective_jobs} "
+                    f"(LPT scheduling across {len(selected)} installation cases)"
+                )
             results = []
             suite_results = []
             suites_by_source = {
@@ -158,83 +161,55 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 for scenario in selected
             }
-            feature_runner = FeatureSuiteRunner(
-                options,
-                matrix.defaults.username,
-                matrix.defaults.full_name,
-                matrix.defaults.password,
-                phase_callback=dashboard.suite_phase,
-                check_callback=dashboard.suite_check,
-            )
             try:
                 with _termination_as_interrupt():
-                    for scenario in selected:
-                        case_started = time.monotonic()
-                        dashboard.begin(scenario.id)
-                        dashboard.begin_suite(scenario.id, 'installation')
-                        source_suites = suites_by_source[scenario.id]
-                        result = runner.run(scenario, promote=bool(source_suites))
-                        results.append(result)
-                        dashboard.complete_suite(
-                            result.id, 'installation', result.status, result.seconds, result.error,
+                    if effective_jobs == 1:
+                        def install_phase(case_id: str, message: str) -> None:
+                            dashboard.phase(case_id, message)
+                            dashboard.suite_phase(case_id, 'installation', message)
+
+                        runner = ScenarioRunner(
+                            inspection,
+                            architecture,
+                            matrix.defaults,
+                            options,
+                            status_callback=install_phase,
+                            check_callback=lambda case_id, check_id, state, detail: dashboard.suite_check(
+                                case_id, 'installation', check_id, state, detail),
                         )
-                        base = result.promoted_base
-                        try:
-                            if result.status == "passed":
-                                if source_suites and base is None:
-                                    raise ConfigurationError(
-                                        f"{scenario.id}: verified feature base was not promoted"
-                                    )
-                                for suite in source_suites:
-                                    assert base is not None
-                                    dashboard.begin_suite(scenario.id, suite.id)
-                                    suite_result = feature_runner.run(base, suite)
-                                    suite_results.append(suite_result)
-                                    dashboard.complete_suite(
-                                        scenario.id,
-                                        suite.id,
-                                        suite_result.status,
-                                        suite_result.seconds,
-                                        suite_result.error,
-                                    )
-                                if base is not None:
-                                    _record_final_base_integrity(base, result.artifacts)
-                            else:
-                                for suite in source_suites:
-                                    error = f"Not run: source installation {scenario.id} failed: {result.error}"
-                                    dashboard.complete_suite(
-                                        scenario.id,
-                                        suite.id,
-                                        "blocked",
-                                        0.0,
-                                        error,
-                                    )
-                                    suite_results.append(
-                                        _blocked_suite_result(
-                                            suite.id,
-                                            scenario.id,
-                                            options.artifacts_root,
-                                            error,
-                                        )
-                                    )
-                        finally:
-                            if base is not None:
-                                base.cleanup()
-                                (result.artifacts / "target-disk-retention.txt").write_text(
-                                    "Temporary immutable feature-suite base deleted "
-                                    "after every dependent overlay stopped.\n",
-                                    encoding="utf-8",
-                                )
-                        suite_views = dashboard.suite_results(result.id)
-                        problem = next((item for item in suite_views
-                                        if item['status'] == 'failed'), None)
-                        if problem is None:
-                            problem = next((item for item in suite_views
-                                            if item['status'] == 'blocked'), None)
-                        dashboard.complete(
-                            result.id, problem['status'] if problem else result.status,
-                            time.monotonic() - case_started,
-                            (problem or {}).get('error') or result.error,
+                        feature_runner = FeatureSuiteRunner(
+                            options,
+                            matrix.defaults.username,
+                            matrix.defaults.full_name,
+                            matrix.defaults.password,
+                            phase_callback=dashboard.suite_phase,
+                            check_callback=dashboard.suite_check,
+                        )
+                        for scenario in selected:
+                            result, case_suites = run_scenario_with_suites(
+                                scenario,
+                                suites_by_source[scenario.id],
+                                runner,
+                                feature_runner,
+                                options,
+                                dashboard,
+                                record_final_base_integrity=_record_final_base_integrity,
+                                blocked_suite_result=_blocked_suite_result,
+                            )
+                            results.append(result)
+                            suite_results.extend(case_suites)
+                    else:
+                        scheduled = schedule_scenarios(selected, suites_by_source)
+                        results, suite_results = run_scenarios_parallel(
+                            scheduled,
+                            suites_by_source,
+                            jobs=effective_jobs,
+                            inspection=inspection,
+                            architecture=architecture,
+                            defaults=matrix.defaults,
+                            options=options,
+                            dashboard=dashboard,
+                            blocked_suite_result=_blocked_suite_result,
                         )
             finally:
                 dashboard.close()
@@ -256,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
                 "schema_version": 2,
                 "scope": "selected-cases" if args.case else "full-matrix",
                 "requested_cases": args.case,
+                "jobs": effective_jobs,
                 "iso": str(inspection.path),
                 "iso_sha256": inspection.sha256,
                 "architecture": architecture.value,
@@ -332,6 +308,13 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="disable the live terminal dashboard",
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        metavar="N",
+        help="maximum installation cases to run concurrently (default: 1)",
+    )
     parser.add_argument("--memory", type=int)
     parser.add_argument("--cpus", type=int)
     parser.add_argument("--disk-size", type=int)
@@ -376,6 +359,7 @@ def _options(
     *,
     additional_disk_bytes: int = 0,
     artifacts_root: Path | None = None,
+    jobs: int = 1,
 ) -> RunnerOptions:
     defaults = matrix.defaults
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -418,6 +402,7 @@ def _options(
         ramdisk_threshold_gib=args.ramdisk_threshold,
         retain_disk=False,
         additional_bytes=additional_disk_bytes,
+        jobs=jobs,
     )
     return RunnerOptions(
         artifacts_root=artifacts,

@@ -58,9 +58,13 @@ def inspect_capacity(
     disk_gib: int,
     reserve_gib: int,
     additional_bytes: int = 0,
+    *,
+    jobs: int = 1,
 ) -> StorageCapacity:
     """Measure a persistent filesystem that may contain the whole qcow2."""
 
+    if jobs < 1:
+        raise ConfigurationError("Parallel job count must be at least 1")
     probe = _existing_parent(artifact_path)
     usage = shutil.disk_usage(probe)
     return StorageCapacity(
@@ -68,7 +72,7 @@ def inspect_capacity(
         free_bytes=usage.free,
         # A sparse qcow2 is allowed to grow to the entire advertised guest
         # disk. Budget against that upper bound, not yesterday's typical use.
-        required_bytes=(disk_gib + reserve_gib) * GIB + additional_bytes,
+        required_bytes=(disk_gib * jobs + reserve_gib) * GIB + additional_bytes,
     )
 
 
@@ -77,6 +81,8 @@ def assert_capacity(
     disk_gib: int,
     reserve_gib: int,
     additional_bytes: int = 0,
+    *,
+    jobs: int = 1,
 ) -> StorageCapacity:
     if additional_bytes < 0:
         raise ConfigurationError("Additional disk budget cannot be negative")
@@ -85,13 +91,19 @@ def assert_capacity(
         disk_gib,
         reserve_gib,
         additional_bytes,
+        jobs=jobs,
     )
     if capacity.free_bytes < capacity.required_bytes:
+        guest_budget = (
+            f"a {disk_gib} GiB guest"
+            if jobs == 1
+            else f"{jobs} concurrent {disk_gib} GiB guests"
+        )
         raise ConfigurationError(
             "Refusing to start a disposable VM: "
             f"{capacity.free_gib:.1f} GiB is free on the target-disk "
             "filesystem, "
-            f"but a {disk_gib} GiB guest plus the {reserve_gib} GiB safety "
+            f"but {guest_budget} plus the {reserve_gib} GiB safety "
             f"reserve requires {capacity.required_gib:.1f} GiB. "
             "Free space, allow the automatic RAM-disk backend, choose another "
             "--artifacts filesystem, or reduce --disk-size only when the image "
@@ -108,6 +120,7 @@ def select_disk_storage(
     ramdisk_threshold_gib: int = DEFAULT_RAMDISK_THRESHOLD_GIB,
     retain_disk: bool = False,
     additional_bytes: int = 0,
+    jobs: int = 1,
 ) -> DiskStorage:
     """Choose tmpfs when it is both useful and safe, otherwise use artifacts."""
 
@@ -117,6 +130,8 @@ def select_disk_storage(
         raise ConfigurationError("RAM-disk threshold must be at least 1 GiB")
     if additional_bytes < 0:
         raise ConfigurationError("Additional disk budget cannot be negative")
+    if jobs < 1:
+        raise ConfigurationError("Parallel job count must be at least 1")
     persistent = DiskStorage(
         root=artifacts_root,
         backend="filesystem",
@@ -158,7 +173,11 @@ def select_disk_storage(
             free = shutil.disk_usage(resolved).free
         except OSError:
             continue
-        qcow_limit = min(free, RAMDISK_MAX_QCOW_GIB * GIB)
+        qcow_limit = (
+            min(free, RAMDISK_MAX_QCOW_GIB * GIB)
+            if jobs == 1
+            else RAMDISK_MAX_QCOW_GIB * GIB
+        )
         candidates.append((resolved, free, qcow_limit))
 
     minimum = RAMDISK_MIN_FREE_GIB * GIB
@@ -170,22 +189,34 @@ def select_disk_storage(
     safe = [
         item
         for item in candidates
-        if item[1] >= minimum + additional_bytes
+        if item[1]
+        >= (
+            minimum + additional_bytes
+            if jobs == 1
+            else item[2] * jobs + additional_bytes
+        )
         and available
-        >= item[2]
+        >= (item[2] + guest) * jobs
         + additional_bytes
-        + guest
         + host_reserve
         + selection_headroom
     ]
     if not safe:
-        details = (
-            "no writable tmpfs has at least "
-            f"{RAMDISK_MIN_FREE_GIB} GiB free while preserving "
-            f"{memory_mib / 1024:.1f} GiB for QEMU and "
-            f"{RAMDISK_HOST_RESERVE_GIB} GiB for the host, plus "
-            f"{RAMDISK_SELECTION_HEADROOM_GIB} GiB startup headroom"
-        )
+        if jobs == 1:
+            details = (
+                "no writable tmpfs has at least "
+                f"{RAMDISK_MIN_FREE_GIB} GiB free while preserving "
+                f"{memory_mib / 1024:.1f} GiB for QEMU and "
+                f"{RAMDISK_HOST_RESERVE_GIB} GiB for the host, plus "
+                f"{RAMDISK_SELECTION_HEADROOM_GIB} GiB startup headroom"
+            )
+        else:
+            details = (
+                f"no writable tmpfs can hold {jobs} concurrent workers "
+                f"({RAMDISK_MAX_QCOW_GIB} GiB qcow2 + {memory_mib / 1024:.1f} GiB "
+                f"QEMU RAM each) while preserving {RAMDISK_HOST_RESERVE_GIB} GiB "
+                f"for the host and {RAMDISK_SELECTION_HEADROOM_GIB} GiB startup headroom"
+            )
         return _ramdisk_unavailable(mode, persistent, details)
 
     mount, free, qcow_limit = max(safe, key=lambda item: (item[2], item[1]))
@@ -196,13 +227,18 @@ def select_disk_storage(
         ).hexdigest()[:16]
     _validate_workspace_token(token)
     root = mount / f"anduinos-iso-tests-{os.getuid()}" / token
+    limit_note = (
+        f"a hard {qcow_limit / GIB:.1f} GiB qcow2 limit"
+        if jobs == 1
+        else f"a hard {qcow_limit / GIB:.1f} GiB qcow2 limit per worker ({jobs} workers)"
+    )
     return DiskStorage(
         root=root,
         backend="ramdisk",
         reason=(
             f"MemAvailable {available / GIB:.1f} GiB exceeds "
             f"{ramdisk_threshold_gib} GiB; {mount} has {free / GIB:.1f} GiB "
-            f"free with a hard {qcow_limit / GIB:.1f} GiB qcow2 limit"
+            f"free with {limit_note}"
         ),
         memory_available_bytes=available,
         ramdisk_free_bytes=free,
@@ -217,11 +253,14 @@ def assert_disk_storage_ready(
     filesystem_reserve_gib: int,
     memory_mib: int,
     additional_bytes: int = 0,
+    jobs: int = 1,
 ) -> StorageCapacity:
     """Revalidate the selected backend before the run and every scenario."""
 
     if additional_bytes < 0:
         raise ConfigurationError("Additional disk budget cannot be negative")
+    if jobs < 1:
+        raise ConfigurationError("Parallel job count must be at least 1")
 
     if not storage.is_ramdisk:
         return assert_capacity(
@@ -229,6 +268,7 @@ def assert_disk_storage_ready(
             disk_gib,
             filesystem_reserve_gib,
             additional_bytes,
+            jobs=jobs,
         )
 
     mount = _existing_parent(storage.root)
@@ -244,11 +284,14 @@ def assert_disk_storage_ready(
     qcow_limit = storage.qcow_limit_bytes
     if qcow_limit is None:
         raise ConfigurationError("RAM-disk workspace has no enforced qcow2 limit")
-    required_storage = min(minimum, qcow_limit) + additional_bytes
+    required_storage = (
+        min(minimum, qcow_limit) + additional_bytes
+        if jobs == 1
+        else qcow_limit * jobs + additional_bytes
+    )
     required_memory = (
-        qcow_limit
+        (qcow_limit + memory_mib * MIB) * jobs
         + additional_bytes
-        + memory_mib * MIB
         + RAMDISK_HOST_RESERVE_GIB * GIB
     )
     if free < required_storage or available < required_memory:
@@ -256,10 +299,10 @@ def assert_disk_storage_ready(
             "RAM-disk safety conditions changed before QEMU start: "
             f"tmpfs has {free / GIB:.1f} GiB free and MemAvailable is "
             f"{available / GIB:.1f} GiB; the enforced "
-            f"{qcow_limit / GIB:.1f} GiB qcow2 budget plus QEMU memory and "
+            f"{qcow_limit * jobs / GIB:.1f} GiB qcow2 budget plus QEMU memory and "
             "the host reserve are required"
         )
-    return StorageCapacity(mount, free, qcow_limit + additional_bytes)
+    return StorageCapacity(mount, free, qcow_limit * jobs + additional_bytes)
 
 
 def prepare_disk_storage(storage: DiskStorage) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -34,8 +35,8 @@ class SpiceDisplayController:
     def __init__(self, socket_path: Path, artifacts: Path):
         self.socket_path = socket_path
         self.artifacts = artifacts
-        self.display = self._allocate_display()
-        self.environment = {**os.environ, "DISPLAY": self.display}
+        self.display = ""
+        self.environment = dict(os.environ)
         self.xvfb: subprocess.Popen[bytes] | None = None
         self.viewer: subprocess.Popen[bytes] | None = None
         self.window: str | None = None
@@ -58,23 +59,38 @@ class SpiceDisplayController:
         self.validate_dependencies()
         self.environment = headless_spice_environment(self.artifacts, self.environment)
         self._xvfb_log = (self.artifacts / "spice-xvfb.log").open("wb")
-        self.xvfb = subprocess.Popen(
-            (
-                "Xvfb",
-                self.display,
-                "-screen",
-                "0",
-                "1920x1200x24",
-                "-nolisten",
-                "tcp",
-            ),
-            stdin=subprocess.DEVNULL,
-            stdout=self._xvfb_log,
-            stderr=subprocess.STDOUT,
-            process_group=0,
-            preexec_fn=parent_death_preexec(),
-        )
-        display_number = self.display.removeprefix(":")
+        read_fd, write_fd = os.pipe()
+        try:
+            self.xvfb = subprocess.Popen(
+                (
+                    "Xvfb",
+                    "-displayfd",
+                    str(write_fd),
+                    "-screen",
+                    "0",
+                    "1920x1200x24",
+                    "-nolisten",
+                    "tcp",
+                ),
+                stdin=subprocess.DEVNULL,
+                stdout=self._xvfb_log,
+                stderr=subprocess.STDOUT,
+                pass_fds=(write_fd,),
+                process_group=0,
+                preexec_fn=parent_death_preexec(),
+            )
+            os.close(write_fd)
+            write_fd = -1
+            display_number = self._read_display_fd(read_fd, 15.0)
+        except Exception:
+            if write_fd >= 0:
+                os.close(write_fd)
+            os.close(read_fd)
+            self.stop()
+            raise
+        os.close(read_fd)
+        self.display = f":{display_number}"
+        self.environment["DISPLAY"] = self.display
         x_socket = Path("/tmp/.X11-unix") / f"X{display_number}"
         self._wait_for(lambda: x_socket.exists(), 15, "private X server")
         self._wait_for(lambda: self.socket_path.exists(), 15, "QEMU SPICE socket")
@@ -222,12 +238,27 @@ class SpiceDisplayController:
             time.sleep(0.1)
         raise TestFailure(f"Timed out waiting for {label}")
 
-    @staticmethod
-    def _allocate_display() -> str:
-        for number in range(90, 190):
-            if not (Path("/tmp/.X11-unix") / f"X{number}").exists():
-                return f":{number}"
-        raise ConfigurationError("No free private X display is available")
+    def _read_display_fd(self, read_fd: int, timeout: float) -> str:
+        deadline = time.monotonic() + timeout
+        chunks = bytearray()
+        while time.monotonic() < deadline:
+            remaining = max(0.05, min(0.25, deadline - time.monotonic()))
+            ready, _, _ = select.select([read_fd], [], [], remaining)
+            if ready:
+                chunk = os.read(read_fd, 64)
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+                if b"\n" in chunks:
+                    break
+            elif self.xvfb is not None and self.xvfb.poll() is not None:
+                break
+        value = chunks.decode("ascii", errors="replace").strip()
+        if value.isdigit():
+            return value
+        raise TestFailure(
+            "Xvfb did not advertise a private X display number via -displayfd"
+        )
 
     def __enter__(self) -> "SpiceDisplayController":
         self.start()
