@@ -102,16 +102,24 @@ class GuestUiDriverPackagingTests(unittest.TestCase):
         driver = GuestUiDriver(ROOT / "assertions/guest")
         contents = {}
         modes = {}
+        uploaded_destinations = []
 
         def capture_archive(source, destination, mode):
-            self.assertEqual("/run/anduinos-acceptance/driver.tar.gz", destination)
+            uploaded_destinations.append(destination)
+            self.assertRegex(
+                destination,
+                r"^/run/anduinos-acceptance-driver-cache/[0-9a-f]{64}\.tar\.xz$",
+            )
             self.assertEqual(0o644, mode)
-            with tarfile.open(source, "r:gz") as archive:
+            with tarfile.open(source, "r:xz") as archive:
                 for member in archive.getmembers():
                     contents[member.name] = archive.extractfile(member).read()
                     modes[member.name] = member.mode
 
-        console = SimpleNamespace(run=Mock(), upload=Mock(side_effect=capture_archive))
+        console = SimpleNamespace(
+            run=Mock(return_value=CommandResult("driver-cache=miss\n", 0)),
+            upload=Mock(side_effect=capture_archive),
+        )
         driver.upload(console, "/run/anduinos-acceptance")
 
         expected = {"atspi_driver.py": driver.entry_point.read_bytes()}
@@ -123,11 +131,70 @@ class GuestUiDriverPackagingTests(unittest.TestCase):
         self.assertEqual(0o755, modes.pop("atspi_driver.py"))
         self.assertTrue(all(mode == 0o644 for mode in modes.values()))
         console.upload.assert_called_once()
-        self.assertEqual([
-            call("install -d -m 0755 /run/anduinos-acceptance/ui"),
-            call("tar --no-same-owner -xzf /run/anduinos-acceptance/driver.tar.gz -C /run/anduinos-acceptance"),
-            call("rm -f /run/anduinos-acceptance/driver.tar.gz", check=False),
-        ], console.run.call_args_list)
+        cache_path = uploaded_destinations[0]
+        self.assertEqual(2, len(console.run.call_args_list))
+        self.assertIn("install -d -m 0755 /run/anduinos-acceptance/ui", console.run.call_args_list[0].args[0])
+        self.assertEqual(
+            call(f"tar --no-same-owner -xJf {cache_path} -C /run/anduinos-acceptance"),
+            console.run.call_args_list[1],
+        )
+
+    def test_upload_reuses_verified_guest_run_cache_without_resending(self):
+        driver = GuestUiDriver(ROOT / "assertions/guest")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            uploads = []
+
+            def fake_run(script, **_kwargs):
+                rewritten = script.replace(
+                    "/run/anduinos-acceptance",
+                    str(root / "run/anduinos-acceptance"),
+                )
+                result = subprocess.run(
+                    ["bash", "-c", rewritten],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=True,
+                )
+                return CommandResult(result.stdout, result.returncode)
+
+            def fake_upload(source, destination, mode=0o600):
+                uploads.append(destination)
+                target = Path(
+                    destination.replace(
+                        "/run/anduinos-acceptance",
+                        str(root / "run/anduinos-acceptance"),
+                    )
+                )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target)
+                target.chmod(mode)
+
+            console = SimpleNamespace(run=fake_run, upload=fake_upload)
+            # First upload populates /run cache and extracts to dir A.
+            driver.upload(console, "/run/anduinos-acceptance-a")
+            self.assertEqual(1, len(uploads))
+            self.assertTrue((root / "run/anduinos-acceptance-a/atspi_driver.py").is_file())
+            self.assertTrue((root / "run/anduinos-acceptance-a/ui/core.py").is_file())
+
+            # Second upload to dir B hits the verified SHA-256 cache with zero transfer.
+            driver.upload(console, "/run/anduinos-acceptance-b")
+            self.assertEqual(1, len(uploads))
+            self.assertTrue((root / "run/anduinos-acceptance-b/atspi_driver.py").is_file())
+            self.assertTrue((root / "run/anduinos-acceptance-b/ui/core.py").is_file())
+
+            # Corrupting the cached archive forces a fresh upload.
+            cached_local = Path(
+                uploads[0].replace(
+                    "/run/anduinos-acceptance",
+                    str(root / "run/anduinos-acceptance"),
+                )
+            )
+            cached_local.write_bytes(b"corrupted")
+            driver.upload(console, "/run/anduinos-acceptance-c")
+            self.assertEqual(2, len(uploads))
+            self.assertTrue((root / "run/anduinos-acceptance-c/atspi_driver.py").is_file())
 
 
 def _missing_function_globals(code, namespace):
