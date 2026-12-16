@@ -9,7 +9,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from assertions.guest.ui import coexistence as coexistence_ui
-from assertions.guest.ui import installer as installer_ui
 from assertions.guest.ui.core import UiFailure
 
 ROOT = Path(__file__).parents[1]

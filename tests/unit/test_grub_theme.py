@@ -212,5 +212,19 @@ class HyperfluentVisualTests(unittest.TestCase):
         self.assertIn("exactly 29 entries", generated.stderr)
 
 
+class GrubScratchTests(unittest.TestCase):
+    """Keep large GRUB framebuffer evidence off the quota-limited /tmp mount."""
+
+    def test_graphical_editor_uses_case_artifact_filesystem(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            editor = _GraphicalGrubMenuEditor(Mock(), scratch_dir=root)
+            temporary = Path(editor._temporary.name)
+            self.assertEqual(root, temporary.parent)
+            self.assertTrue(temporary.is_dir())
+            editor.close()
+            self.assertFalse(temporary.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

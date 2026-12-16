@@ -20,7 +20,7 @@ from business.acceptance import _blocked_suite_result
 from business.desktop.context import (_LOCAL_ARCMENU_SEARCH_CHECKS,
     _LOCAL_SEARCH_DRIVER_MODES, _SOFTWARE_SEARCH_DRIVER_MODES)
 from business.desktop.runner import FeatureSuiteRunner
-from business.desktop.lifecycle import _revert_checkpoint_probe_command
+from business.desktop.factory_reset import _revert_checkpoint_probe_command
 from business.install.phases import InstallationPhases
 from business.install.journal import JournalChecks
 from framework.dashboard import AcceptanceDashboard
@@ -91,10 +91,10 @@ class AcceptanceRegressionTests(unittest.TestCase):
                     'factory-workload={"version":"v","sha256":"hash"}\n'
                     'factory-root-id=root\nfactory-home-id=home\npersonal-snapshot-id=personal\n'))
                 base = SimpleNamespace(scenario=SimpleNamespace(id="base"))
-                with patch("business.desktop.lifecycle._run_with_qmp_key_requests",
+                with patch("business.desktop.factory_reset._run_with_qmp_key_requests",
                            return_value=SimpleNamespace(stdout="armed", returncode=0)), \
-                     patch("business.desktop.lifecycle._retrieve_tree"), \
-                     patch("business.desktop.lifecycle._retrieve_file"):
+                     patch("business.desktop.factory_reset._retrieve_tree"), \
+                     patch("business.desktop.factory_reset._retrieve_file"):
                     with self.assertRaisesRegex(RuntimeError, "stop before reboot"):
                         runner._exercise_factory_reset(vm, base, artifacts, suite_id=round_name,
                             erase_home=round_name.endswith("erase"), interrupt_after_apply=False,
