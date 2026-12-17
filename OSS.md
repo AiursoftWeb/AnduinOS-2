@@ -553,7 +553,7 @@ These video and audio codec libraries power media playback through GStreamer and
 
 Use the image identity and package versions recorded below to locate the source for that image. An installed system may have newer packages after updates.
 
-1. **AnduinOS-maintained code and packaging:** Use the **Packages source release** recorded with the image inventory. For these images, [AnduinOS-Packages `release-2.0.6`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.0.6) and [`release-2.1.0`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.1.0) contain the AnduinOS source, patches, `.aosproj` recipes, and build scripts. Follow each package's recipe for third-party inputs; the repository snapshot alone does not contain every upstream dependency. Use the recorded release rather than the current `master` branch.
+1. **AnduinOS-maintained code and packaging:** Use the **Packages source release** recorded with the image inventory. For these images, [AnduinOS-Packages `release-2.0.7`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.0.7) and [`release-2.1.1`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.1.1) contain the AnduinOS source, patches, `.aosproj` recipes, and build scripts. Follow each package's recipe for third-party inputs; the repository snapshot alone does not contain every upstream dependency. Use the recorded release rather than the current `master` branch.
 2. **Ubuntu packages:** Look up the exact source package name and version, which can differ from the binary package name and version. For an installed package, this command reports the binary identity followed by its source identity (replace `bash` with the package you want):
 
    ```bash
@@ -571,9 +571,9 @@ Mount or extract the ISO and open `LiveOS/filesystem.manifest` to read the compl
 
 | AnduinOS release (Ubuntu suite) | Architecture | ISO filename | ISO SHA256 | Packages source release |
 | --- | --- | --- | --- | --- |
-| 2.0.6 (resolute) | `amd64` | `AnduinOS-2.0.6-amd64.iso` | `0bdfbd21774650e3c392bbffc01c6f2ae024a6d02e68a53d9b41a91d0490e244` | [`release-2.0.6`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.0.6) |
-| 2.0.6 (resolute) | `arm64` | `AnduinOS-2.0.6-arm64.iso` | `e25210418c946d1fe047dfcaaad932ab63527398fa4f855bc97a9ce3bc8b81aa` | [`release-2.0.6`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.0.6) |
-| 2.1.0 (stonking) | `amd64` | `AnduinOS-2.1.0-amd64.iso` | `ba7fe85b8966ee81b7cfac78ac3915afbe4f69bc43af031c89b8f642b793baca` | [`release-2.1.0`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.1.0) |
-| 2.1.0 (stonking) | `arm64` | `AnduinOS-2.1.0-arm64.iso` | `a3afd476a3737123a825a6505a3daa5476a8208adb1f75e35e705e91c4f412d9` | [`release-2.1.0`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.1.0) |
+| 2.0.7 (resolute) | `amd64` | `AnduinOS-2.0.7-amd64.iso` | `94f5b470a31f79f49f06dac90821b7b90fd85992fa0ae19574d73d8e19b74c76` | [`release-2.0.7`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.0.7) |
+| 2.0.7 (resolute) | `arm64` | `AnduinOS-2.0.7-arm64.iso` | `6808e6adc7a5ecf73ce2e5508a5469b1b7c8efee5d54627cc528c4754a16adf4` | [`release-2.0.7`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.0.7) |
+| 2.1.1 (stonking) | `amd64` | `AnduinOS-2.1.1-amd64.iso` | `a7d82ed1a0acce1b7fa45f7ca9f5eeaeecb217018f66f9598d9cca9d9ea8c7c8` | [`release-2.1.1`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.1.1) |
+| 2.1.1 (stonking) | `arm64` | `AnduinOS-2.1.1-arm64.iso` | `183d22c6de3e603f60d13c20f8834cb2acb21e5828373439f7e75fe279616f3f` | [`release-2.1.1`](https://github.com/AiursoftWeb/AnduinOS-Packages/tree/release-2.1.1) |
 
-The four images were built from AnduinOS-2 commit `8b8a05be77c825841b96169e54e174c8c2bc63b9`. Both Packages release tags identify production commit `44eb36b47743a5076b914811c8ed58820628746c`.
+The four images were built from AnduinOS-2 commit `5fb3a6e27fdd4960636bad9052652a136a715bfb`. Both Packages release tags identify production commit `2b9cabe06692da475988995878bc7e5087721ed1`.
