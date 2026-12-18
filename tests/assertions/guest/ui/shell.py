@@ -515,6 +515,37 @@ def _ptyxis_descendant_cwds() -> list[str]:
     return sorted(values)
 
 
+def _desktop_terminal_menu_up_steps(
+    ding_menu_js: Path = Path(
+        "/usr/share/gnome-shell/extensions/ding@rastersoft.com/app/desktopMenu.js"
+    ),
+    appearance_desktop: Path = Path(
+        "/usr/share/applications/anduinos-appearance.desktop"
+    ),
+) -> int:
+    """Return Up-key steps from the bottom of DING's background menu to Open in Terminal.
+
+    DING's Stonking GTK 4 patch appends 'Appearance Settings' below 'Display
+    Settings' whenever anduinos-appearance.desktop is installed, shifting Open
+    in Terminal up by one entry (5 Up presses instead of 4).
+    """
+
+    try:
+        menu_source = ding_menu_js.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return 4
+    if "appearance-settings" not in menu_source:
+        return 4
+    if appearance_desktop.is_file():
+        return 5
+    for directory in os.environ.get("XDG_DATA_DIRS", "").split(":"):
+        if directory and (
+            Path(directory) / "applications/anduinos-appearance.desktop"
+        ).is_file():
+            return 5
+    return 4
+
+
 def exercise_desktop_terminal(evidence: Path) -> None:
     dismiss_initial_setup()
     _ensure_desktop_foreground("desktop-terminal-show-desktop")
@@ -536,7 +567,8 @@ def exercise_desktop_terminal(evidence: Path) -> None:
     dump_accessibility(evidence / "desktop-context-menu-atspi.txt")
     # DING's context-menu rows are not reliably exposed through AT-SPI.
     # Try the keyboard route and judge it by the opened terminal's real CWD.
-    for number in range(1, 5):
+    up_steps = _desktop_terminal_menu_up_steps()
+    for number in range(1, up_steps + 1):
         event(
             "qmp-key",
             request=f"desktop-terminal-menu-up-{number}",
@@ -573,6 +605,7 @@ def exercise_desktop_terminal(evidence: Path) -> None:
         application=windows[0][0],
         windows=windows,
         activation="desktop-context-menu-keyboard",
+        menu_up_steps=up_steps,
         directory=desktop_directory,
         observed_cwds=observed_cwds,
     )

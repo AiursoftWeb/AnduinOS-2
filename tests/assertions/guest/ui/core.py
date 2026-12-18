@@ -1941,8 +1941,21 @@ def semantic_toggles(candidates):
     # AdwSwitchRow exposes both its semantic row and an implementation child
     # as switches. The outer row owns focus, keyboard handling, and state.
     return containers if len(containers) == 1 else leaves
-def dismiss_initial_setup() -> None:
-    target = find_optional("finish_setup", timeout=3)
+def _initial_setup_wait_timeout(
+    autostart: Path = Path("/etc/xdg/autostart/anduinos-oobe.desktop"),
+    marker: Path | None = None,
+) -> float:
+    """Wait longer for OOBE on a user's first graphical login before marker creation."""
+
+    done_marker = marker or (Path.home() / ".config/anduinos-oobe-done")
+    if autostart.is_file() and not done_marker.exists():
+        return 20.0
+    return 3.0
+
+
+def dismiss_initial_setup(timeout: float | None = None) -> None:
+    wait_timeout = _initial_setup_wait_timeout() if timeout is None else timeout
+    target = find_optional("finish_setup", timeout=wait_timeout)
     if target is None:
         return
     setup_application = owning_application(target)
