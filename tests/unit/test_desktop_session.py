@@ -1320,3 +1320,130 @@ class OobeAndDingMenuCompatTests(unittest.TestCase):
             _validate_desktop_terminal_events(
                 "\n".join(json.dumps(item, ensure_ascii=False) for item in wrong_fifth)
             )
+
+
+class FirstPartyGuiSmokeTests(unittest.TestCase):
+    @staticmethod
+    def _build_smoke_events(*, include_torrent: bool) -> list[dict[str, object]]:
+        from assertions.desktop.session import _FIRST_PARTY_GUI_APP_SPECS
+
+        events: list[dict[str, object]] = []
+        verified: list[str] = []
+        skipped: list[str] = []
+        for app_id, command, required in _FIRST_PARTY_GUI_APP_SPECS:
+            if not required and not include_torrent:
+                skipped.append(app_id)
+                events.append(
+                    {
+                        "event": "first-party-gui-app",
+                        "app": app_id,
+                        "command": command,
+                        "status": "skipped-not-installed",
+                    }
+                )
+            else:
+                verified.append(app_id)
+                events.append(
+                    {
+                        "event": "first-party-gui-app",
+                        "app": app_id,
+                        "command": command,
+                        "status": "passed",
+                        "application": command,
+                        "window_title": app_id,
+                        "bounds": [0, 0, 960, 640],
+                        "startup_seconds": 0.42,
+                    }
+                )
+        events.append(
+            {
+                "event": "first-party-gui-smoke",
+                "verified_apps": verified,
+                "skipped_apps": skipped,
+                "failed_count": 0,
+            }
+        )
+        return events
+
+    def test_guest_and_host_first_party_gui_catalogs_stay_in_sync(self):
+        from assertions.desktop.session import _FIRST_PARTY_GUI_APP_SPECS
+        from assertions.guest.ui import session as guest_session
+
+        self.assertEqual(guest_session.FIRST_PARTY_GUI_APPS, _FIRST_PARTY_GUI_APP_SPECS)
+        self.assertIn("apps.anduinos-gui-smoke", _SHELL_DRIVER_CHECKS)
+
+    def test_validator_accepts_resolute_and_stonking_and_rejects_defects(self):
+        from assertions.desktop.session import _validate_first_party_gui_smoke_events
+
+        resolute_events = self._build_smoke_events(include_torrent=False)
+        resolute_summary = _validate_first_party_gui_smoke_events(
+            "\n".join(json.dumps(item) for item in resolute_events)
+        )
+        self.assertEqual(["torrent-client"], resolute_summary["skipped_apps"])
+
+        stonking_events = self._build_smoke_events(include_torrent=True)
+        stonking_summary = _validate_first_party_gui_smoke_events(
+            "\n".join(json.dumps(item) for item in stonking_events)
+        )
+        self.assertEqual([], stonking_summary["skipped_apps"])
+        self.assertIn("torrent-client", stonking_summary["verified_apps"])
+
+        # Reject skipping a required app.
+        skipped_required = [dict(item) for item in resolute_events]
+        skipped_required[0] = {
+            "event": "first-party-gui-app",
+            "app": "control-panel",
+            "command": "anduinos-control-panel",
+            "status": "skipped-not-installed",
+        }
+        skipped_required[-1] = {
+            "event": "first-party-gui-smoke",
+            "verified_apps": [
+                item for item in resolute_events[-1]["verified_apps"] if item != "control-panel"
+            ],
+            "skipped_apps": ["control-panel", "torrent-client"],
+            "failed_count": 0,
+        }
+        with self.assertRaisesRegex(TestFailure, "missed required apps"):
+            _validate_first_party_gui_smoke_events(
+                "\n".join(json.dumps(item) for item in skipped_required)
+            )
+
+        # Reject tiny implausible window dimensions.
+        tiny_window = [dict(item) for item in stonking_events]
+        tiny_window[1]["bounds"] = [0, 0, 120, 80]
+        with self.assertRaisesRegex(TestFailure, "valid Wayland window"):
+            _validate_first_party_gui_smoke_events(
+                "\n".join(json.dumps(item) for item in tiny_window)
+            )
+
+    def test_fatal_stderr_detector_catches_crashes_css_and_criticals(self):
+        from assertions.guest.ui import session as guest_session
+
+        sample = "\n".join(
+            (
+                "DeprecationWarning: harmless",
+                "Gtk-WARNING **: 12:00:00.000: Theme parsing error: app.css:12:4: Expected a valid selector",
+                "(anduinos-about:1234): Adwaita-CRITICAL **: 12:00:00.100: adw_window_set_content: assertion failed",
+                "Traceback (most recent call last):",
+                "thread 'main' panicked at src/main.rs:42",
+            )
+        )
+        fatal = guest_session._first_party_gui_fatal_lines(sample)
+        self.assertEqual(4, len(fatal))
+        self.assertEqual([], guest_session._first_party_gui_fatal_lines("INFO: started cleanly\n"))
+
+    def test_runner_scales_first_party_gui_smoke_timeout_for_acceleration(self):
+        runner = object.__new__(FeatureSuiteRunner)
+        runner._run_shell_driver = Mock()
+        base = SimpleNamespace(scenario=SimpleNamespace(id="uefi-sb-online-btrfs"))
+        artifacts = Path("/tmp/gui-smoke-artifacts")
+
+        kvm_vm = SimpleNamespace(config=SimpleNamespace(acceleration="kvm"))
+        runner._exercise_first_party_gui_smoke(kvm_vm, base, artifacts)
+        self.assertEqual(240, runner._run_shell_driver.call_args.kwargs["timeout"])
+        self.assertEqual("first-party-gui-smoke", runner._run_shell_driver.call_args.kwargs["mode"])
+
+        tcg_vm = SimpleNamespace(config=SimpleNamespace(acceleration="tcg"))
+        runner._exercise_first_party_gui_smoke(tcg_vm, base, artifacts)
+        self.assertEqual(600, runner._run_shell_driver.call_args.kwargs["timeout"])

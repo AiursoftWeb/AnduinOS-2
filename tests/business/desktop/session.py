@@ -230,6 +230,23 @@ class SessionChecks:
                 check=False,
             )
 
+    def _exercise_first_party_gui_smoke(
+        self,
+        vm: QemuVm,
+        base: PromotedBase,
+        artifacts: Path,
+    ) -> None:
+        """Prove every installed AnduinOS first-party GUI app launches cleanly on Wayland."""
+
+        self._run_shell_driver(
+            vm,
+            base,
+            artifacts,
+            mode="first-party-gui-smoke",
+            validator=_validate_first_party_gui_smoke_events,
+            timeout=scale_for_acceleration(vm, kvm=240, non_kvm=600),
+        )
+
     def _prepare_file_fixtures(
         self,
         vm: QemuVm,

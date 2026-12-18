@@ -230,7 +230,8 @@ test` target intact.
 - **Desktop Shell, Theme, Input, Files & Ecosystem**:
   - `accounts-gdm`, `unlock-theme` (Looking Glass stylesheet ownership across
     lock/unlock in dark & light modes), `desktop-theme` (GTK, Qt6, Firefox),
-    `input-and-appearance` (Rime Chinese input, Swap Control),
+    `input-and-appearance` (Rime Chinese input, Swap Control, AnduinOS
+    first-party GUI launch smoke),
     `localization.english-fallback` (Croatian `--help` smoke), `voice-typing`
     (offline calibration, top-panel overlap clearance, `en-short.wav`
     transcription).
