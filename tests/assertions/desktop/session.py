@@ -869,4 +869,100 @@ def _validate_unlock_theme(snapshot: object, *, locked: bool, theme: str, pid: i
         raise TestFailure("Unlock/desktop theme ownership did not transfer correctly")
 
 
+_FIRST_PARTY_GUI_APP_SPECS: tuple[tuple[str, str, bool], ...] = (
+    ("control-panel", "anduinos-control-panel", True),
+    ("appearance", "anduinos-appearance", True),
+    ("about", "aosver", True),
+    ("oobe", "anduinos-oobe", True),
+    ("driver-center", "anduinos-driver-center", True),
+    ("offline-updater", "anduinos-offline-updater", True),
+    ("snapshots-manager", "anduinos-btrfs-snapshots-manager", True),
+    ("ufwall-gtk", "ufwall-gtk", True),
+    ("yubikey-manager", "anduinos-yubikey-manager", True),
+    ("torrent-client", "anduinos-torrent-client", False),
+)
+_REQUIRED_FIRST_PARTY_GUI_APPS = frozenset(
+    app_id for app_id, _command, required in _FIRST_PARTY_GUI_APP_SPECS if required
+)
+_OPTIONAL_FIRST_PARTY_GUI_APPS = frozenset(
+    app_id for app_id, _command, required in _FIRST_PARTY_GUI_APP_SPECS if not required
+)
+
+
+def _validate_first_party_gui_smoke_events(output: str) -> dict[str, object]:
+    """Require every installed AnduinOS first-party GUI app to map a clean Wayland window."""
+
+    events = _all_event_objects(output)
+    _, summary = _one_event(
+        events,
+        context="first-party GUI smoke summary",
+        event="first-party-gui-smoke",
+    )
+    verified = summary.get("verified_apps")
+    skipped = summary.get("skipped_apps")
+    failed_count = summary.get("failed_count")
+    if (
+        not isinstance(verified, list)
+        or not isinstance(skipped, list)
+        or failed_count != 0
+        or any(not isinstance(item, str) for item in verified + skipped)
+    ):
+        raise TestFailure(
+            f"First-party GUI smoke returned an invalid summary: {summary!r}"
+        )
+    missing_required = sorted(_REQUIRED_FIRST_PARTY_GUI_APPS - set(verified))
+    if missing_required:
+        raise TestFailure(
+            "First-party GUI smoke missed required apps: "
+            f"{missing_required!r}"
+        )
+    expected_commands = {
+        app_id: command for app_id, command, _required in _FIRST_PARTY_GUI_APP_SPECS
+    }
+    observed_apps: dict[str, dict[str, object]] = {}
+    for item in events:
+        if item.get("event") != "first-party-gui-app":
+            continue
+        app_id = item.get("app")
+        if not isinstance(app_id, str) or app_id not in expected_commands:
+            raise TestFailure(f"Unexpected first-party GUI app event: {item!r}")
+        if app_id in observed_apps:
+            raise TestFailure(f"Duplicate first-party GUI app event for {app_id!r}")
+        observed_apps[app_id] = item
+    if set(observed_apps) != set(expected_commands):
+        raise TestFailure(
+            "First-party GUI smoke did not report every declared app: "
+            f"missing={sorted(set(expected_commands) - set(observed_apps))!r}"
+        )
+    for app_id, item in observed_apps.items():
+        if item.get("command") != expected_commands[app_id]:
+            raise TestFailure(
+                f"First-party GUI app {app_id!r} ran unexpected command {item.get('command')!r}"
+            )
+        status = item.get("status")
+        if status == "skipped-not-installed":
+            if app_id not in _OPTIONAL_FIRST_PARTY_GUI_APPS or app_id not in skipped:
+                raise TestFailure(f"Required first-party GUI app {app_id!r} was skipped")
+            continue
+        bounds = item.get("bounds")
+        if (
+            status != "passed"
+            or app_id not in verified
+            or not isinstance(item.get("application"), str)
+            or not isinstance(item.get("window_title"), str)
+            or not isinstance(bounds, list)
+            or len(bounds) != 4
+            or any(
+                isinstance(coord, bool) or not isinstance(coord, (int, float))
+                for coord in bounds
+            )
+            or bounds[2] < 300
+            or bounds[3] < 200
+        ):
+            raise TestFailure(
+                f"First-party GUI app {app_id!r} did not expose a valid Wayland window: {item!r}"
+            )
+    return summary
+
+
 __all__ = tuple(name for name in globals() if name.startswith("_"))

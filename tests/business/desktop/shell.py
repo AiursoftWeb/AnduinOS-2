@@ -707,6 +707,7 @@ class ShellChecks:
         expected: str = "",
         secret_texts: dict[str, str] | None = None,
         screenshot_validator: Callable[[Path, object], None] | None = None,
+        timeout: int = 240,
     ) -> object:
         """Run one semantic Shell probe with QMP input and scoped logs."""
 
@@ -747,7 +748,7 @@ class ShellChecks:
         result = _run_with_qmp_key_requests(
             vm,
             command,
-            timeout=240,
+            timeout=timeout,
             text_inputs=text_inputs,
             secret_texts=secret_texts,
             request_trace=artifacts / f"{mode}-qmp-requests.jsonl",

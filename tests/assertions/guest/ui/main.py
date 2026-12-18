@@ -76,6 +76,7 @@ def main() -> int:
             "public-ghex-install",
             "public-wechat-tray",
             "swapcontrol-green",
+            "first-party-gui-smoke",
             "secure-boot-green",
         ),
     )
@@ -244,6 +245,8 @@ def main() -> int:
             exercise_wechat_tray(args.evidence)
         elif args.mode == "swapcontrol-green":
             exercise_swapcontrol_green(args.evidence)
+        elif args.mode == "first-party-gui-smoke":
+            exercise_first_party_gui_smoke(args.evidence)
         else:
             raise UiFailure(f"Unhandled AT-SPI driver mode: {args.mode}")
         return 0

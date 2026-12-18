@@ -67,6 +67,7 @@ _SHELL_DRIVER_CHECKS = frozenset(
         "shortcut.super-i",
         "branding.settings-about-logo",
         "appearance.swapcontrol-green",
+        "apps.anduinos-gui-smoke",
         "shortcut.super-u",
         "shortcut.super-shift-s",
         "branding.start-button-logo",

@@ -34,7 +34,8 @@
       "checks": [
         "input.super-space-rime",
         "input.utf8-chinese-text",
-        "appearance.swapcontrol-green"
+        "appearance.swapcontrol-green",
+        "apps.anduinos-gui-smoke"
       ],
       "isolation": "overlay",
       "observation_modes": ["controlled"]

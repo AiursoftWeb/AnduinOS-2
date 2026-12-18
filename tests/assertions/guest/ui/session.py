@@ -1,5 +1,7 @@
 """GNOME session shortcuts, branding, localization, and appearance."""
 
+import shutil
+
 from .core import *  # noqa: F403
 from .installer import wait_application
 from .shell_common import (
@@ -727,4 +729,252 @@ def exercise_screenshot_shortcut(evidence: Path) -> None:
         encoding="utf-8",
     )
     event("screenshot-created", **result)
+
+
+FIRST_PARTY_GUI_APPS: tuple[tuple[str, str, bool], ...] = (
+    ("control-panel", "anduinos-control-panel", True),
+    ("appearance", "anduinos-appearance", True),
+    ("about", "aosver", True),
+    ("oobe", "anduinos-oobe", True),
+    ("driver-center", "anduinos-driver-center", True),
+    ("offline-updater", "anduinos-offline-updater", True),
+    ("snapshots-manager", "anduinos-btrfs-snapshots-manager", True),
+    ("ufwall-gtk", "ufwall-gtk", True),
+    ("yubikey-manager", "anduinos-yubikey-manager", True),
+    ("torrent-client", "anduinos-torrent-client", False),
+)
+
+_FIRST_PARTY_GUI_FATAL_RE = re.compile(
+    r"Traceback \(most recent call last\):|"
+    r"panicked at|"
+    r"Theme parsing error|"
+    r"(?:Gtk|Gdk|GLib|GLib-GObject|Adwaita)-CRITICAL"
+)
+
+
+def _same_process_group(candidate_pid: int, pgid: int) -> bool:
+    if candidate_pid <= 0:
+        return False
+    if candidate_pid == pgid:
+        return True
+    try:
+        return os.getpgid(candidate_pid) == pgid
+    except OSError:
+        return False
+
+
+def _find_process_window(pgid: int) -> tuple[str, str, list[int]] | None:
+    """Locate a visible top-level AT-SPI window belonging to ``pgid``."""
+
+    for app_node in children(desktop()):
+        try:
+            app_pid = app_node.get_process_id()
+        except Exception:
+            continue
+        if not _same_process_group(app_pid, pgid):
+            continue
+        app_name = name(app_node)
+        for item in walk(app_node, maximum=2000):
+            if role(item) not in {"frame", "window"} or not showing(item):
+                continue
+            try:
+                bounds = item.get_extents(Atspi.CoordType.WINDOW)
+            except Exception:
+                continue
+            if bounds.width >= 300 and bounds.height >= 200:
+                return (
+                    app_name,
+                    name(item),
+                    [bounds.x, bounds.y, bounds.width, bounds.height],
+                )
+    return None
+
+
+def _terminate_process_group(process: subprocess.Popen[object], pgid: int) -> None:
+    """Stop the launched GUI app cleanly and wait for its AT-SPI node to exit."""
+
+    if process.poll() is None:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if _find_process_window(pgid) is None:
+            return
+        time.sleep(0.1)
+
+
+def _first_party_gui_fatal_lines(output: str) -> list[str]:
+    return [
+        line.strip()
+        for line in output.splitlines()
+        if _FIRST_PARTY_GUI_FATAL_RE.search(line)
+    ]
+
+
+def exercise_first_party_gui_smoke(evidence: Path) -> None:
+    """Launch each installed AnduinOS first-party GUI app on real Wayland."""
+
+    dismiss_initial_setup()
+    verified: list[str] = []
+    skipped: list[str] = []
+    failures: list[str] = []
+    for app_id, command, required in FIRST_PARTY_GUI_APPS:
+        executable = shutil.which(command)
+        if executable is None:
+            if required:
+                failures.append(f"{app_id}: required command {command!r} is not installed")
+                event(
+                    "first-party-gui-app",
+                    app=app_id,
+                    command=command,
+                    status="failed",
+                    reason="not-installed",
+                )
+            else:
+                skipped.append(app_id)
+                event(
+                    "first-party-gui-app",
+                    app=app_id,
+                    command=command,
+                    status="skipped-not-installed",
+                )
+            continue
+
+        log_path = evidence / f"first-party-gui-{app_id}.log"
+        started = time.monotonic()
+        with log_path.open("w+", encoding="utf-8") as log_file:
+            process = subprocess.Popen(
+                [executable],
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            pgid = process.pid
+            try:
+                window: tuple[str, str, list[int]] | None = None
+                deadline = time.monotonic() + 45.0
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        break
+                    window = _find_process_window(pgid)
+                    if window is not None:
+                        break
+                    time.sleep(0.2)
+                elapsed = time.monotonic() - started
+                exit_before_settle = process.poll()
+                if exit_before_settle is not None:
+                    log_file.flush()
+                    log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                    failures.append(
+                        f"{app_id}: exited prematurely with code {exit_before_settle}: "
+                        f"{log_text.strip()[-400:]}"
+                    )
+                    event(
+                        "first-party-gui-app",
+                        app=app_id,
+                        command=command,
+                        status="failed",
+                        reason=f"exited-{exit_before_settle}",
+                    )
+                    continue
+                if window is None:
+                    dump_accessibility(evidence / f"first-party-gui-{app_id}-missing.txt")
+                    log_file.flush()
+                    log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                    failures.append(
+                        f"{app_id}: no visible Wayland window mapped within 45s: "
+                        f"{log_text.strip()[-400:]}"
+                    )
+                    event(
+                        "first-party-gui-app",
+                        app=app_id,
+                        command=command,
+                        status="failed",
+                        reason="window-timeout",
+                    )
+                    continue
+
+                time.sleep(1.0)
+                exit_after_settle = process.poll()
+                polkit_prompt = find_optional("polkit", timeout=0.0) is not None
+                log_file.flush()
+                log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                fatal_lines = _first_party_gui_fatal_lines(log_text)
+                if exit_after_settle is not None:
+                    failures.append(
+                        f"{app_id}: crashed during settle with code {exit_after_settle}: "
+                        f"{log_text.strip()[-400:]}"
+                    )
+                    event(
+                        "first-party-gui-app",
+                        app=app_id,
+                        command=command,
+                        status="failed",
+                        reason=f"crashed-{exit_after_settle}",
+                    )
+                    continue
+                if polkit_prompt:
+                    failures.append(f"{app_id}: triggered an unexpected Polkit prompt on launch")
+                    event(
+                        "first-party-gui-app",
+                        app=app_id,
+                        command=command,
+                        status="failed",
+                        reason="unexpected-polkit",
+                    )
+                    continue
+                if fatal_lines:
+                    failures.append(
+                        f"{app_id}: emitted fatal stderr diagnostics: {fatal_lines[:5]!r}"
+                    )
+                    event(
+                        "first-party-gui-app",
+                        app=app_id,
+                        command=command,
+                        status="failed",
+                        reason="fatal-stderr",
+                        fatal_lines=fatal_lines[:5],
+                    )
+                    continue
+
+                atspi_app, window_title, bounds = window
+                verified.append(app_id)
+                event(
+                    "first-party-gui-app",
+                    app=app_id,
+                    command=command,
+                    status="passed",
+                    application=atspi_app,
+                    window_title=window_title,
+                    bounds=bounds,
+                    startup_seconds=round(elapsed, 3),
+                )
+            finally:
+                _terminate_process_group(process, pgid)
+
+    event(
+        "first-party-gui-smoke",
+        verified_apps=verified,
+        skipped_apps=skipped,
+        failed_count=len(failures),
+    )
+    if failures:
+        raise UiFailure(
+            "First-party AnduinOS GUI smoke failed:\n- " + "\n- ".join(failures)
+        )
+
+
 __all__ = tuple(name for name in globals() if not name.startswith("__"))

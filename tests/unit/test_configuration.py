@@ -232,6 +232,7 @@ class MatrixTests(unittest.TestCase):
                 "input.super-space-rime",
                 "input.utf8-chinese-text",
                 "appearance.swapcontrol-green",
+                "apps.anduinos-gui-smoke",
             ),
             input_suite.checks,
         )
