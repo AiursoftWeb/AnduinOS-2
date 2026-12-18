@@ -92,6 +92,9 @@ def prepare_user_accounts(evidence: Path) -> None:
             + diagnostics[-8000:]
         ) from error
     find("users_panel", timeout=60)
+    # Catch late-starting OOBE windows on a newly created user's first login
+    # before sending window-focused keyboard shortcuts to Settings.
+    dismiss_initial_setup(timeout=0.5)
     dump_accessibility(evidence / "users-panel.txt")
     event("users-panel-ready")
 

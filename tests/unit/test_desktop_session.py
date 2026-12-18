@@ -1175,3 +1175,148 @@ class SharingServicePreflightTests(unittest.TestCase):
         unavailable = self.HEALTHY.replace("sharing-dbus=ready\n", "")
         with self.assertRaisesRegex(TestFailure, "omitted its health evidence"):
             _validate_sharing_service_preflight(unavailable, 0)
+
+
+class OobeAndDingMenuCompatTests(unittest.TestCase):
+    """Verify OOBE first-login wait and 4/5-step DING Open-in-Terminal navigation."""
+
+    def test_initial_setup_wait_timeout_extends_only_when_oobe_autostart_is_pending(self):
+        from assertions.guest.ui import core as guest_core
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            autostart = root / "anduinos-oobe.desktop"
+            marker = root / "anduinos-oobe-done"
+
+            self.assertEqual(
+                3.0,
+                guest_core._initial_setup_wait_timeout(autostart=autostart, marker=marker),
+            )
+            autostart.write_text("[Desktop Entry]\nExec=anduinos-oobe --oobe\n", encoding="utf-8")
+            self.assertEqual(
+                20.0,
+                guest_core._initial_setup_wait_timeout(autostart=autostart, marker=marker),
+            )
+            marker.write_text("", encoding="utf-8")
+            self.assertEqual(
+                3.0,
+                guest_core._initial_setup_wait_timeout(autostart=autostart, marker=marker),
+            )
+
+    def test_desktop_terminal_menu_steps_follow_installed_ding_menu_and_appearance_entry(self):
+        from assertions.guest.ui import shell as guest_shell
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            menu_js = root / "desktopMenu.js"
+            appearance = root / "anduinos-appearance.desktop"
+
+            self.assertEqual(
+                4,
+                guest_shell._desktop_terminal_menu_up_steps(
+                    ding_menu_js=menu_js,
+                    appearance_desktop=appearance,
+                ),
+            )
+            menu_js.write_text("this._newMenuElement('Display Settings', 'display-settings');\n", encoding="utf-8")
+            self.assertEqual(
+                4,
+                guest_shell._desktop_terminal_menu_up_steps(
+                    ding_menu_js=menu_js,
+                    appearance_desktop=appearance,
+                ),
+            )
+            menu_js.write_text("this._newMenuElement('Appearance Settings', 'appearance-settings');\n", encoding="utf-8")
+            with patch.dict(os.environ, {"XDG_DATA_DIRS": str(root / "empty-xdg")}):
+                self.assertEqual(
+                    4,
+                    guest_shell._desktop_terminal_menu_up_steps(
+                        ding_menu_js=menu_js,
+                        appearance_desktop=appearance,
+                    ),
+                )
+            appearance.write_text("[Desktop Entry]\nNoDisplay=true\n", encoding="utf-8")
+            self.assertEqual(
+                5,
+                guest_shell._desktop_terminal_menu_up_steps(
+                    ding_menu_js=menu_js,
+                    appearance_desktop=appearance,
+                ),
+            )
+
+    def test_desktop_terminal_oracle_accepts_five_up_steps_and_rejects_unexpected_extra(self):
+        base_events = [
+            {
+                "event": "desktop-foreground",
+                "request": "desktop-terminal-show-desktop",
+                "shortcut_sent": False,
+                "blockers_before": [],
+                "blockers_after": [],
+                "ding_frames": 1,
+            },
+            {
+                "event": "qmp-click",
+                "request": "desktop-background-context",
+                "target": "desktop-background",
+                "button": "right",
+                "role": "frame",
+                "application": "gjs",
+                "bounds": [0, 0, 1280, 752],
+            },
+            *[
+                {
+                    "event": "qmp-key",
+                    "request": f"desktop-terminal-menu-up-{n}",
+                    "key": "up",
+                }
+                for n in range(1, 6)
+            ],
+            {
+                "event": "qmp-key",
+                "request": "desktop-terminal-menu-activate",
+                "key": "ret",
+            },
+            {
+                "event": "desktop-terminal",
+                "phase": "opened",
+                "visible": True,
+                "application": "ptyxis",
+                "windows": [["ptyxis", "frame", "桌面"]],
+                "directory": "/home/anduinostest/桌面",
+                "observed_cwds": ["/home/anduinostest/桌面"],
+                "activation": "desktop-context-menu-keyboard",
+                "menu_up_steps": 5,
+            },
+            {
+                "event": "qmp-key",
+                "request": "desktop-terminal-close",
+                "key": "alt-f4",
+            },
+            {
+                "event": "desktop-terminal",
+                "phase": "closed",
+                "visible": False,
+            },
+        ]
+        _validate_desktop_terminal_events(
+            "\n".join(json.dumps(item, ensure_ascii=False) for item in base_events)
+        )
+
+        # Reject an unexpected 6th Up step.
+        with_sixth = list(base_events)
+        with_sixth.insert(
+            7,
+            {"event": "qmp-key", "request": "desktop-terminal-menu-up-6", "key": "up"},
+        )
+        with self.assertRaisesRegex(TestFailure, "unexpected Up-key steps"):
+            _validate_desktop_terminal_events(
+                "\n".join(json.dumps(item, ensure_ascii=False) for item in with_sixth)
+            )
+
+        # Reject a wrong key on step 5.
+        wrong_fifth = [dict(item) for item in base_events]
+        wrong_fifth[6]["key"] = "down"
+        with self.assertRaisesRegex(TestFailure, "unexpected Up-key steps"):
+            _validate_desktop_terminal_events(
+                "\n".join(json.dumps(item, ensure_ascii=False) for item in wrong_fifth)
+            )

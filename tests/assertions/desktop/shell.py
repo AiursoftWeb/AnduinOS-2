@@ -650,6 +650,19 @@ def _validate_desktop_terminal_events(output: str) -> None:
         if key_index <= previous:
             raise TestFailure("Desktop terminal menu navigation is out of order")
         previous = key_index
+    extra_up = [
+        (index, value)
+        for index, value in enumerate(events)
+        if value.get("event") == "qmp-key"
+        and str(value.get("request") or "").startswith("desktop-terminal-menu-up-")
+        and value.get("request") not in {f"desktop-terminal-menu-up-{n}" for n in range(1, 5)}
+    ]
+    if extra_up:
+        if len(extra_up) != 1 or extra_up[0][1].get("request") != "desktop-terminal-menu-up-5" or extra_up[0][1].get("key") != "up":
+            raise TestFailure("Desktop terminal menu navigation had unexpected Up-key steps")
+        if extra_up[0][0] <= previous:
+            raise TestFailure("Desktop terminal menu navigation is out of order")
+        previous = extra_up[0][0]
     activate, _ = _one_event(
         events,
         context="Desktop terminal",
