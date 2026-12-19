@@ -213,6 +213,8 @@ test \"$value\" = 'nested quotes'
         self.assertIn("20-anduinos-shutdown-timeout.conf", script)
         self.assertIn("DefaultTimeoutStopSec=10s", script)
         self.assertIn("20-anduinos-low-priority.conf", script)
+        self.assertIn("anduinos-ntsync.conf", script)
+        self.assertIn("journald.conf.d/20-anduinos.conf", script)
         self.assertIn("60-anduinos-io-scheduler.rules", script)
         self.assertIn("net.hadess.SwitcherooControl", script)
         self.assertIn("switcherooctl list", script)
@@ -303,6 +305,16 @@ test \"$value\" = 'nested quotes'
         self.assertIn('test "$nice_val" = 10', maintenance_script)
         self.assertIn('test "$mandb_nice" = 19', maintenance_script)
         self.assertIn('test "$mandb_io_class" = 3', maintenance_script)
+        ntsync_script = scripts["system.ntsync-autoload"]
+        self.assertIn("/usr/lib/modules-load.d/anduinos-ntsync.conf", ntsync_script)
+        self.assertIn("systemd-modules-load.service", ntsync_script)
+        self.assertIn("test -c /dev/ntsync", ntsync_script)
+        self.assertIn('test "$ntsync_mode" = 666', ntsync_script)
+        self.assertIn("runuser -u anduinostest", ntsync_script)
+        journald_script = scripts["system.journald-disk-limit"]
+        self.assertIn("/usr/lib/systemd/journald.conf.d/20-anduinos.conf", journald_script)
+        self.assertIn("systemd-analyze cat-config systemd/journald.conf", journald_script)
+        self.assertIn('test "$effective_max_use" = 1000M', journald_script)
         switcheroo_script = scripts["desktop.switcheroo-control"]
         self.assertIn("switcheroo-control.service", switcheroo_script)
         self.assertIn("net.hadess.SwitcherooControl", switcheroo_script)

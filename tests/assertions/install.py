@@ -164,6 +164,8 @@ RELEASE_CONTRACT_CHECKS = (
     "system.sysctl-tweaks-priority",
     "system.user-shutdown-timeout",
     "system.background-maintenance-priority",
+    "system.ntsync-autoload",
+    "system.journald-disk-limit",
     "desktop.switcheroo-control",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
@@ -1844,6 +1846,52 @@ test "$mandb_cpu" = 20
 test "$mandb_io" = 20
 test "$mandb_nice" = 19
 test "$mandb_io_class" = 3
+"""
+    elif identifier == "system.ntsync-autoload":
+        quoted_username = shlex.quote(username)
+        script = f"""
+set -euo pipefail
+conf=/usr/lib/modules-load.d/anduinos-ntsync.conf
+if [ ! -s "$conf" ]; then
+    printf 'Missing ntsync modules-load config: %s\\n' "$conf" >&2
+    exit 1
+fi
+grep -Fx 'ntsync' "$conf"
+modules_load_state=$(systemctl is-active systemd-modules-load.service)
+ntsync_loaded=$(awk '$1 == "ntsync" {{ print $1 }}' /proc/modules)
+test -c /dev/ntsync
+ntsync_mode=$(stat -c '%a' /dev/ntsync)
+nonroot_open=$(runuser -u {quoted_username} -- python3 -c 'import os; fd = os.open("/dev/ntsync", os.O_RDWR); os.close(fd); print("ok")')
+printf 'modules-load=%s\\nntsync-module=%s\\ndev-ntsync-mode=%s\\nnonroot-open=%s\\n' \
+    "$modules_load_state" "$ntsync_loaded" "$ntsync_mode" "$nonroot_open"
+test "$modules_load_state" = active
+test "$ntsync_loaded" = ntsync
+test "$ntsync_mode" = 666
+test "$nonroot_open" = ok
+"""
+    elif identifier == "system.journald-disk-limit":
+        script = r"""
+set -euo pipefail
+dropin=/usr/lib/systemd/journald.conf.d/20-anduinos.conf
+if [ ! -s "$dropin" ]; then
+    printf 'Missing journald drop-in: %s\n' "$dropin" >&2
+    exit 1
+fi
+grep -Fx 'SystemMaxUse=1000M' "$dropin"
+journald_state=$(systemctl is-active systemd-journald.service)
+journald_conf=$(systemd-analyze cat-config systemd/journald.conf)
+printf '%s\n' "$journald_conf" | grep -Fq "# $dropin"
+effective_max_use=$(printf '%s\n' "$journald_conf" | awk -F= '
+    /^[[:space:]]*SystemMaxUse[[:space:]]*=/ {
+        val = $2
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+    }
+    END { print val }
+')
+printf 'journald-state=%s\ndropin=%s\neffective-system-max-use=%s\n' \
+    "$journald_state" "$dropin" "$effective_max_use"
+test "$journald_state" = active
+test "$effective_max_use" = 1000M
 """
     elif identifier == "desktop.switcheroo-control":
         script = r"""
