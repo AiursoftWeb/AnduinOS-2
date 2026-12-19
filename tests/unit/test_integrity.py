@@ -327,7 +327,12 @@ test \"$value\" = 'nested quotes'
         self.assertIn("ConditionPathExistsGlob=/sys/class/ieee80211/*", wifi_regdom_script)
         self.assertIn('assert_case /usr/share/zoneinfo/Asia/Shanghai "reg set CN"', wifi_regdom_script)
         self.assertIn('assert_case /usr/share/zoneinfo/Etc/UTC ""', wifi_regdom_script)
+        self.assertIn("/usr/libexec/anduinos-control-panel/wireless-region-helper", wifi_regdom_script)
+        self.assertIn("com.anduinos.ControlPanel.manage-wireless-region", wifi_regdom_script)
+        self.assertIn("inspect_wireless_region", wifi_regdom_script)
         self.assertIn("iw reg get", wifi_regdom_script)
+        self.assertIn('"$helper" set "$probe_cc"', wifi_regdom_script)
+        self.assertIn('"$helper" auto', wifi_regdom_script)
         switcheroo_script = scripts["desktop.switcheroo-control"]
         self.assertIn("switcheroo-control.service", switcheroo_script)
         self.assertIn("net.hadess.SwitcherooControl", switcheroo_script)

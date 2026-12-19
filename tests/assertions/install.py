@@ -1923,8 +1923,32 @@ svc_unit=$(systemctl cat iw-set-regdomain.service)
 printf '%s\n' "$svc_unit" | grep -Fx 'ConditionPathExistsGlob=/sys/class/ieee80211/*'
 printf '%s\n' "$svc_unit" | grep -Fx 'ExecStart=/usr/lib/iw-set-regdomain'
 
+helper=/usr/libexec/anduinos-control-panel/wireless-region-helper
+policy=/usr/share/polkit-1/actions/com.anduinos.ControlPanel.policy
+test -x "$helper"
+test -s "$policy"
+grep -Fq 'id="com.anduinos.ControlPanel.manage-wireless-region"' "$policy"
+grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/anduinos-control-panel/wireless-region-helper</annotate>' "$policy"
+python3 - <<'PY'
+from anduinos_control_panel.topics import get_topic
+from anduinos_control_panel.wireless_region import inspect_wireless_region
+
+topic = get_topic("network.wireless-region")
+assert topic is not None and topic.handler == "wireless-region", topic
+state = inspect_wireless_region()
+assert state.package_installed is True, state
+assert state.path_unit_active is True, state
+print(
+    f"cp-wireless-region=ok mode={'auto' if state.automatic else state.override_country} "
+    f"phy={state.has_wifi_hardware}"
+)
+PY
+
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+cleanup() {
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
 log_file="$tmp/iw.log"
 fake_iw="$tmp/iw"
 cat <<EOF > "$fake_iw"
@@ -1963,28 +1987,52 @@ printf 'COUNTRY=GB\n' > "$tmp/override"
 assert_case /usr/share/zoneinfo/Asia/Shanghai "reg set GB" "$tmp/override"
 assert_case /usr/share/zoneinfo/Asia/Shanghai "" "$tmp/no-override" "$tmp/ieee-empty"
 
+wait_regdom() {
+    want="$1"
+    got=""
+    for _attempt in $(seq 1 20); do
+        got=$(iw reg get | awk '/^global$/ { in_global = 1; next } in_global && /^country / { sub(/:$/, "", $2); print $2; exit }')
+        if [ "$got" = "$want" ]; then
+            printf '%s\n' "$got"
+            return 0
+        fi
+        sleep 0.5
+    done
+    printf 'Expected live regulatory domain %s, got %s\n' "$want" "$got" >&2
+    return 1
+}
+
 live_regdom=skipped-no-phy
+helper_roundtrip=skipped-no-phy
 if [ -d /sys/class/ieee80211 ] && find /sys/class/ieee80211 -mindepth 1 -maxdepth 1 | grep -q .; then
     lt_target=$(readlink -f /etc/localtime 2>/dev/null || true)
     lt_zone="${lt_target#/usr/share/zoneinfo/}"
     expected_cc=$(awk -F'\t' -v z="$lt_zone" '!/^#/ && $3 == z { print $1; exit }' /usr/share/zoneinfo/zone.tab || true)
     if [ -n "$expected_cc" ]; then
-        live_regdom=""
-        for _attempt in $(seq 1 20); do
-            live_regdom=$(iw reg get | awk '/^global$/ { in_global = 1; next } in_global && /^country / { sub(/:$/, "", $2); print $2; exit }')
-            if [ "$live_regdom" = "$expected_cc" ]; then
-                break
-            fi
-            sleep 0.5
-        done
-        test "$live_regdom" = "$expected_cc"
+        live_regdom=$(wait_regdom "$expected_cc")
+        probe_cc=JP
+        if [ "$expected_cc" = JP ]; then
+            probe_cc=US
+        fi
+        cleanup() {
+            "$helper" auto >/dev/null 2>&1 || rm -f /etc/iw-regdomain
+            rm -rf "$tmp"
+        }
+        "$helper" set "$probe_cc"
+        grep -Fx "COUNTRY=$probe_cc" /etc/iw-regdomain
+        swapped_cc=$(wait_regdom "$probe_cc")
+        "$helper" auto
+        test ! -e /etc/iw-regdomain
+        restored_cc=$(wait_regdom "$expected_cc")
+        helper_roundtrip="${expected_cc}->${swapped_cc}->${restored_cc}"
     else
         live_regdom="skipped-non-geo-$lt_zone"
+        helper_roundtrip="skipped-non-geo-$lt_zone"
     fi
 fi
 
-printf 'package-owner=%s\npath-enabled=%s\npath-active=%s\nsandbox-cases=7-ok\nlive-regdom=%s\n' \
-    "$owner" "$path_enabled" "$path_active" "$live_regdom"
+printf 'package-owner=%s\npath-enabled=%s\npath-active=%s\nsandbox-cases=7-ok\nlive-regdom=%s\nhelper-roundtrip=%s\n' \
+    "$owner" "$path_enabled" "$path_active" "$live_regdom" "$helper_roundtrip"
 """
     elif identifier == "desktop.switcheroo-control":
         script = r"""

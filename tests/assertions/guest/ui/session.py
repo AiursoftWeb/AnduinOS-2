@@ -1,5 +1,6 @@
 """GNOME session shortcuts, branding, localization, and appearance."""
 
+import shlex
 import shutil
 
 from .core import *  # noqa: F403
@@ -733,6 +734,7 @@ def exercise_screenshot_shortcut(evidence: Path) -> None:
 
 FIRST_PARTY_GUI_APPS: tuple[tuple[str, str, bool], ...] = (
     ("control-panel", "anduinos-control-panel", True),
+    ("control-panel-wireless-region", "anduinos-control-panel --topic network.wireless-region", True),
     ("appearance", "anduinos-appearance", True),
     ("about", "aosver", True),
     ("oobe", "anduinos-oobe", True),
@@ -763,9 +765,10 @@ def _same_process_group(candidate_pid: int, pgid: int) -> bool:
         return False
 
 
-def _find_process_window(pgid: int) -> tuple[str, str, list[int]] | None:
-    """Locate a visible top-level AT-SPI window belonging to ``pgid``."""
+def _find_process_windows(pgid: int) -> list[tuple[str, str, list[int]]]:
+    """Locate visible top-level AT-SPI windows belonging to ``pgid``."""
 
+    found: list[tuple[str, str, list[int]]] = []
     for app_node in children(desktop()):
         try:
             app_pid = app_node.get_process_id()
@@ -782,12 +785,33 @@ def _find_process_window(pgid: int) -> tuple[str, str, list[int]] | None:
             except Exception:
                 continue
             if bounds.width >= 300 and bounds.height >= 200:
-                return (
+                found.append((
                     app_name,
                     name(item),
                     [bounds.x, bounds.y, bounds.width, bounds.height],
-                )
-    return None
+                ))
+    return found
+
+
+def _find_process_window(
+    pgid: int,
+    *,
+    expect_modal_subwindow: bool = False,
+) -> tuple[str, str, list[int]] | None:
+    """Locate the target visible top-level AT-SPI window for ``pgid``."""
+
+    windows = _find_process_windows(pgid)
+    if not windows:
+        return None
+    if expect_modal_subwindow:
+        if len(windows) < 2:
+            return None
+        for entry in windows:
+            lowered = entry[1].lower()
+            if "control panel" not in lowered and "控制面板" not in entry[1]:
+                return entry
+        return windows[-1]
+    return windows[0]
 
 
 def _terminate_process_group(process: subprocess.Popen[object], pgid: int) -> None:
@@ -832,7 +856,8 @@ def exercise_first_party_gui_smoke(evidence: Path) -> None:
     skipped: list[str] = []
     failures: list[str] = []
     for app_id, command, required in FIRST_PARTY_GUI_APPS:
-        executable = shutil.which(command)
+        argv_parts = shlex.split(command)
+        executable = shutil.which(argv_parts[0]) if argv_parts else None
         if executable is None:
             if required:
                 failures.append(f"{app_id}: required command {command!r} is not installed")
@@ -853,11 +878,12 @@ def exercise_first_party_gui_smoke(evidence: Path) -> None:
                 )
             continue
 
+        expect_modal = app_id == "control-panel-wireless-region"
         log_path = evidence / f"first-party-gui-{app_id}.log"
         started = time.monotonic()
         with log_path.open("w+", encoding="utf-8") as log_file:
             process = subprocess.Popen(
-                [executable],
+                [executable, *argv_parts[1:]],
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
@@ -869,7 +895,9 @@ def exercise_first_party_gui_smoke(evidence: Path) -> None:
                 while time.monotonic() < deadline:
                     if process.poll() is not None:
                         break
-                    window = _find_process_window(pgid)
+                    window = _find_process_window(
+                        pgid, expect_modal_subwindow=expect_modal
+                    )
                     if window is not None:
                         break
                     time.sleep(0.2)
