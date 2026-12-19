@@ -212,6 +212,8 @@ test \"$value\" = 'nested quotes'
         self.assertIn("net.core.default_qdisc", script)
         self.assertIn("20-anduinos-shutdown-timeout.conf", script)
         self.assertIn("DefaultTimeoutStopSec=10s", script)
+        self.assertIn("20-anduinos-low-priority.conf", script)
+        self.assertIn("60-anduinos-io-scheduler.rules", script)
         self.assertIn("net.hadess.SwitcherooControl", script)
         self.assertIn("switcherooctl list", script)
         self.assertIn("20-anduinos-btrfs-nocow.conf", script)
@@ -273,6 +275,13 @@ test \"$value\" = 'nested quotes'
         self.assertIn('test "$default_qdisc" = fq', sysctl_script)
         self.assertIn('test "$tcp_cc" = bbr', sysctl_script)
         self.assertIn('test "$swappiness" = 100', sysctl_script)
+        self.assertIn('test "$dirty_bg_bytes" = 67108864', sysctl_script)
+        self.assertIn('test "$dirty_bytes" = 268435456', sysctl_script)
+        self.assertIn('test "$dirty_bg_ratio" = 0', sysctl_script)
+        self.assertIn('test "$dirty_ratio" = 0', sysctl_script)
+        self.assertIn('test "$watermark_boost" = 0', sysctl_script)
+        self.assertIn('test "$watermark_scale" = 125', sysctl_script)
+        self.assertIn('test "$max_map_count" = 2147483642', sysctl_script)
         timeout_script = scripts["system.user-shutdown-timeout"]
         self.assertIn(
             "/usr/lib/systemd/user.conf.d/20-anduinos-shutdown-timeout.conf",
@@ -285,6 +294,15 @@ test \"$value\" = 'nested quotes'
         self.assertIn("systemd-analyze cat-config systemd/user.conf", timeout_script)
         self.assertIn('test "$effective_user_stop" = 10s', timeout_script)
         self.assertIn("test \"$system_stop\" = '1min 30s'", timeout_script)
+        maintenance_script = scripts["system.background-maintenance-priority"]
+        for unit in ("apt-daily.service", "apt-daily-upgrade.service", "dpkg-db-backup.service"):
+            self.assertIn(unit, maintenance_script)
+        self.assertIn("man-db.service.d/20-anduinos-low-priority.conf", maintenance_script)
+        self.assertIn('test "$cpu_weight" = 20', maintenance_script)
+        self.assertIn('test "$io_weight" = 20', maintenance_script)
+        self.assertIn('test "$nice_val" = 10', maintenance_script)
+        self.assertIn('test "$mandb_nice" = 19', maintenance_script)
+        self.assertIn('test "$mandb_io_class" = 3', maintenance_script)
         switcheroo_script = scripts["desktop.switcheroo-control"]
         self.assertIn("switcheroo-control.service", switcheroo_script)
         self.assertIn("net.hadess.SwitcherooControl", switcheroo_script)
@@ -302,6 +320,13 @@ test \"$value\" = 'nested quotes'
         self.assertIn("Missing +C on /var/tmp", nocow_script)
         self.assertIn("Unexpected +C on /var/lib/containers", nocow_script)
         self.assertIn("for db_dir in /var/lib/postgresql /var/lib/mariadb /var/lib/mysql", nocow_script)
+        io_sched_script = scripts["storage.io-scheduler-rules"]
+        self.assertIn("/usr/lib/udev/rules.d/60-anduinos-io-scheduler.rules", io_sched_script)
+        self.assertIn('udevadm verify "$rules"', io_sched_script)
+        self.assertIn('ATTR{queue/scheduler}="none"', io_sched_script)
+        self.assertIn('ATTR{queue/scheduler}="mq-deadline"', io_sched_script)
+        self.assertIn('ATTR{queue/scheduler}="bfq"', io_sched_script)
+        self.assertIn("modinfo bfq", io_sched_script)
         ptyxis_script = scripts["terminal.ptyxis-initial-size"]
         self.assertIn("runuser -u anduinostest", ptyxis_script)
         self.assertIn("HOME=/home/anduinostest", ptyxis_script)

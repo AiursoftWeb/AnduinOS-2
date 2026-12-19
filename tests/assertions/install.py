@@ -163,8 +163,10 @@ RELEASE_CONTRACT_CHECKS = (
     "system.inotify-max-user-instances",
     "system.sysctl-tweaks-priority",
     "system.user-shutdown-timeout",
+    "system.background-maintenance-priority",
     "desktop.switcheroo-control",
     "storage.btrfs-nocow-policy",
+    "storage.io-scheduler-rules",
     "terminal.ptyxis-initial-size",
     "desktop.mime-defaults",
     "desktop.torrent-client",
@@ -1637,11 +1639,28 @@ test ! -e /etc/sysctl.d/30-anduinos-swap.conf
 default_qdisc=$(sysctl -n net.core.default_qdisc)
 tcp_cc=$(sysctl -n net.ipv4.tcp_congestion_control)
 swappiness=$(sysctl -n vm.swappiness)
+dirty_bg_bytes=$(sysctl -n vm.dirty_background_bytes)
+dirty_bytes=$(sysctl -n vm.dirty_bytes)
+dirty_bg_ratio=$(sysctl -n vm.dirty_background_ratio)
+dirty_ratio=$(sysctl -n vm.dirty_ratio)
+watermark_boost=$(sysctl -n vm.watermark_boost_factor)
+watermark_scale=$(sysctl -n vm.watermark_scale_factor)
+max_map_count=$(sysctl -n vm.max_map_count)
 printf 'tweaks-conf=%s\nswap-conf=%s\ndefault-qdisc=%s\ntcp-congestion-control=%s\nvm-swappiness=%s\n' \
     "$tweaks_conf" "$swap_conf" "$default_qdisc" "$tcp_cc" "$swappiness"
+printf 'dirty-bg-bytes=%s\ndirty-bytes=%s\ndirty-bg-ratio=%s\ndirty-ratio=%s\nwatermark-boost=%s\nwatermark-scale=%s\nmax-map-count=%s\n' \
+    "$dirty_bg_bytes" "$dirty_bytes" "$dirty_bg_ratio" "$dirty_ratio" \
+    "$watermark_boost" "$watermark_scale" "$max_map_count"
 test "$default_qdisc" = fq
 test "$tcp_cc" = bbr
 test "$swappiness" = 100
+test "$dirty_bg_bytes" = 67108864
+test "$dirty_bytes" = 268435456
+test "$dirty_bg_ratio" = 0
+test "$dirty_ratio" = 0
+test "$watermark_boost" = 0
+test "$watermark_scale" = 125
+test "$max_map_count" = 2147483642
 """
     elif identifier == "terminal.ptyxis-initial-size":
         quoted_username = shlex.quote(username)
@@ -1792,6 +1811,40 @@ printf 'user-dropin=%s\neffective-user-timeout-stop=%s\nsystem-timeout-stop=%s\n
 test "$effective_user_stop" = 10s
 test "$system_stop" = '1min 30s'
 """
+    elif identifier == "system.background-maintenance-priority":
+        script = r"""
+set -euo pipefail
+for unit in apt-daily.service apt-daily-upgrade.service dpkg-db-backup.service; do
+    dropin="/usr/lib/systemd/system/${unit}.d/20-anduinos-low-priority.conf"
+    if [ ! -s "$dropin" ]; then
+        printf 'Missing drop-in: %s\n' "$dropin" >&2
+        exit 1
+    fi
+    cpu_weight=$(systemctl show -p CPUWeight --value "$unit")
+    io_weight=$(systemctl show -p IOWeight --value "$unit")
+    nice_val=$(systemctl show -p Nice --value "$unit")
+    printf 'unit=%s cpu-weight=%s io-weight=%s nice=%s\n' \
+        "$unit" "$cpu_weight" "$io_weight" "$nice_val"
+    test "$cpu_weight" = 20
+    test "$io_weight" = 20
+    test "$nice_val" = 10
+done
+mandb_dropin=/usr/lib/systemd/system/man-db.service.d/20-anduinos-low-priority.conf
+if [ ! -s "$mandb_dropin" ]; then
+    printf 'Missing drop-in: %s\n' "$mandb_dropin" >&2
+    exit 1
+fi
+mandb_cpu=$(systemctl show -p CPUWeight --value man-db.service)
+mandb_io=$(systemctl show -p IOWeight --value man-db.service)
+mandb_nice=$(systemctl show -p Nice --value man-db.service)
+mandb_io_class=$(systemctl show -p IOSchedulingClass --value man-db.service)
+printf 'unit=man-db.service cpu-weight=%s io-weight=%s nice=%s io-class=%s\n' \
+    "$mandb_cpu" "$mandb_io" "$mandb_nice" "$mandb_io_class"
+test "$mandb_cpu" = 20
+test "$mandb_io" = 20
+test "$mandb_nice" = 19
+test "$mandb_io_class" = 3
+"""
     elif identifier == "desktop.switcheroo-control":
         script = r"""
 set -euo pipefail
@@ -1869,6 +1922,49 @@ if [ "$root_fstype" = btrfs ]; then
     rm -f "$libvirt_probe" "$var_tmp_probe"
     trap - EXIT
 fi
+"""
+    elif identifier == "storage.io-scheduler-rules":
+        script = r"""
+set -euo pipefail
+rules=/usr/lib/udev/rules.d/60-anduinos-io-scheduler.rules
+if [ ! -s "$rules" ]; then
+    printf 'Missing udev I/O scheduler rules: %s\n' "$rules" >&2
+    exit 1
+fi
+udevadm verify "$rules"
+active_rules=$(grep -Ev '^[[:space:]]*(#|$)' "$rules")
+printf 'io-scheduler-rules:\n%s\n' "$active_rules"
+printf '%s\n' "$active_rules" | grep -Fq 'KERNEL=="nvme[0-9]*n[0-9]*"'
+printf '%s\n' "$active_rules" | grep -Fq 'ATTR{queue/scheduler}="none"'
+printf '%s\n' "$active_rules" | grep -Fq 'ATTR{queue/scheduler}="mq-deadline"'
+printf '%s\n' "$active_rules" | grep -Fq 'ATTR{queue/scheduler}="bfq"'
+modinfo bfq | grep -Eq '^alias:[[:space:]]+bfq-iosched$'
+for dev in /sys/block/nvme* /sys/block/sd* /sys/block/mmcblk*; do
+    [ -e "$dev/queue/scheduler" ] || continue
+    name=$(basename "$dev")
+    rot=$(cat "$dev/queue/rotational")
+    sched=$(cat "$dev/queue/scheduler")
+    printf 'block=%s rot=%s sched=%s\n' "$name" "$rot" "$sched"
+    case "$name" in
+        nvme*)
+            if [ "$rot" = 0 ]; then
+                printf '%s\n' "$sched" | grep -Fq '[none]'
+            fi
+            ;;
+        sd*)
+            if [ "$rot" = 0 ]; then
+                printf '%s\n' "$sched" | grep -Fq '[mq-deadline]'
+            elif [ "$rot" = 1 ]; then
+                printf '%s\n' "$sched" | grep -Fq '[bfq]'
+            fi
+            ;;
+        mmcblk*)
+            if [ "$rot" = 0 ]; then
+                printf '%s\n' "$sched" | grep -Fq '[mq-deadline]'
+            fi
+            ;;
+    esac
+done
 """
     elif identifier == "boot.plymouth-theme-selection":
         script = r"""
