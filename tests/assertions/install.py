@@ -166,6 +166,7 @@ RELEASE_CONTRACT_CHECKS = (
     "system.background-maintenance-priority",
     "system.ntsync-autoload",
     "system.journald-disk-limit",
+    "network.wifi-regdomain",
     "desktop.switcheroo-control",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
@@ -1892,6 +1893,98 @@ printf 'journald-state=%s\ndropin=%s\neffective-system-max-use=%s\n' \
     "$journald_state" "$dropin" "$effective_max_use"
 test "$journald_state" = active
 test "$effective_max_use" = 1000M
+"""
+    elif identifier == "network.wifi-regdomain":
+        script = r"""
+set -euo pipefail
+dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' anduinos-network-tweaks | grep '^ii '
+owner=$(dpkg -S /usr/lib/iw-set-regdomain | cut -d: -f1)
+test "$owner" = anduinos-network-tweaks
+script=/usr/lib/iw-set-regdomain
+rules=/usr/lib/udev/rules.d/85-iw-regulatory.rules
+test -x "$script"
+test -s "$rules"
+udevadm verify "$rules"
+iw_bin=$(command -v iw)
+test -x "$iw_bin"
+path_enabled=$(systemctl is-enabled iw-set-regdomain.path)
+path_active=$(systemctl is-active iw-set-regdomain.path)
+test "$path_enabled" = enabled
+test "$path_active" = active
+if systemctl is-failed --quiet iw-set-regdomain.service; then
+    echo "iw-set-regdomain.service is in failed state" >&2
+    exit 1
+fi
+path_unit=$(systemctl cat iw-set-regdomain.path)
+printf '%s\n' "$path_unit" | grep -Fx 'PathChanged=/etc/localtime'
+printf '%s\n' "$path_unit" | grep -Fx 'PathChanged=/etc/iw-regdomain'
+printf '%s\n' "$path_unit" | grep -Fx 'Unit=iw-set-regdomain.service'
+svc_unit=$(systemctl cat iw-set-regdomain.service)
+printf '%s\n' "$svc_unit" | grep -Fx 'ConditionPathExistsGlob=/sys/class/ieee80211/*'
+printf '%s\n' "$svc_unit" | grep -Fx 'ExecStart=/usr/lib/iw-set-regdomain'
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+log_file="$tmp/iw.log"
+fake_iw="$tmp/iw"
+cat <<EOF > "$fake_iw"
+#!/bin/sh
+printf '%s\n' "\$*" >> "$log_file"
+EOF
+chmod 0755 "$fake_iw"
+mkdir -p "$tmp/ieee/phy0" "$tmp/ieee-empty"
+
+assert_case() {
+    tz_target="$1"
+    expected="$2"
+    override_path="${3:-$tmp/no-override}"
+    ieee_dir="${4:-$tmp/ieee}"
+    rm -f "$log_file" "$tmp/localtime"
+    ln -s "$tz_target" "$tmp/localtime"
+    INVOCATION_ID=acceptance-check \
+    IW_SET_REGDOMAIN_LOCALTIME="$tmp/localtime" \
+    IW_SET_REGDOMAIN_OVERRIDE="$override_path" \
+    IW_SET_REGDOMAIN_IEEE80211_DIR="$ieee_dir" \
+    IW_SET_REGDOMAIN_IW_BIN="$fake_iw" \
+        "$script"
+    actual=$(cat "$log_file" 2>/dev/null || true)
+    if [ "$actual" != "$expected" ]; then
+        printf 'iw-set-regdomain mismatch for %s: got=%s expected=%s\n' "$tz_target" "$actual" "$expected" >&2
+        exit 1
+    fi
+}
+
+assert_case /usr/share/zoneinfo/Asia/Shanghai "reg set CN"
+assert_case /usr/share/zoneinfo/America/New_York "reg set US"
+assert_case /usr/share/zoneinfo/Europe/Berlin "reg set DE"
+assert_case /usr/share/zoneinfo/Asia/Tokyo "reg set JP"
+assert_case /usr/share/zoneinfo/Etc/UTC ""
+printf 'COUNTRY=GB\n' > "$tmp/override"
+assert_case /usr/share/zoneinfo/Asia/Shanghai "reg set GB" "$tmp/override"
+assert_case /usr/share/zoneinfo/Asia/Shanghai "" "$tmp/no-override" "$tmp/ieee-empty"
+
+live_regdom=skipped-no-phy
+if [ -d /sys/class/ieee80211 ] && find /sys/class/ieee80211 -mindepth 1 -maxdepth 1 | grep -q .; then
+    lt_target=$(readlink -f /etc/localtime 2>/dev/null || true)
+    lt_zone="${lt_target#/usr/share/zoneinfo/}"
+    expected_cc=$(awk -F'\t' -v z="$lt_zone" '!/^#/ && $3 == z { print $1; exit }' /usr/share/zoneinfo/zone.tab || true)
+    if [ -n "$expected_cc" ]; then
+        live_regdom=""
+        for _attempt in $(seq 1 20); do
+            live_regdom=$(iw reg get | awk '/^global$/ { in_global = 1; next } in_global && /^country / { sub(/:$/, "", $2); print $2; exit }')
+            if [ "$live_regdom" = "$expected_cc" ]; then
+                break
+            fi
+            sleep 0.5
+        done
+        test "$live_regdom" = "$expected_cc"
+    else
+        live_regdom="skipped-non-geo-$lt_zone"
+    fi
+fi
+
+printf 'package-owner=%s\npath-enabled=%s\npath-active=%s\nsandbox-cases=7-ok\nlive-regdom=%s\n' \
+    "$owner" "$path_enabled" "$path_active" "$live_regdom"
 """
     elif identifier == "desktop.switcheroo-control":
         script = r"""
