@@ -871,6 +871,7 @@ def _validate_unlock_theme(snapshot: object, *, locked: bool, theme: str, pid: i
 
 _FIRST_PARTY_GUI_APP_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("control-panel", "anduinos-control-panel", True),
+    ("control-panel-wireless-region", "anduinos-control-panel --topic network.wireless-region", True),
     ("appearance", "anduinos-appearance", True),
     ("about", "aosver", True),
     ("oobe", "anduinos-oobe", True),

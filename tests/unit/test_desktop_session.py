@@ -1447,3 +1447,23 @@ class FirstPartyGuiSmokeTests(unittest.TestCase):
         tcg_vm = SimpleNamespace(config=SimpleNamespace(acceleration="tcg"))
         runner._exercise_first_party_gui_smoke(tcg_vm, base, artifacts)
         self.assertEqual(600, runner._run_shell_driver.call_args.kwargs["timeout"])
+
+    def test_modal_subwindow_helper_requires_wireless_region_dialog(self):
+        from assertions.guest.ui import session as guest_session
+
+        main_only = [("anduinos-control-panel", "AnduinOS Control Panel", [0, 0, 1050, 710])]
+        with patch.object(guest_session, "_find_process_windows", return_value=main_only):
+            self.assertEqual(main_only[0], guest_session._find_process_window(42))
+            self.assertIsNone(
+                guest_session._find_process_window(42, expect_modal_subwindow=True)
+            )
+
+        with_modal = [
+            ("anduinos-control-panel", "AnduinOS Control Panel", [0, 0, 1050, 710]),
+            ("anduinos-control-panel", "Wireless Region", [200, 100, 620, 680]),
+        ]
+        with patch.object(guest_session, "_find_process_windows", return_value=with_modal):
+            self.assertEqual(
+                with_modal[1],
+                guest_session._find_process_window(42, expect_modal_subwindow=True),
+            )
