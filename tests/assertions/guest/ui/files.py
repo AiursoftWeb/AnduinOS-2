@@ -36,6 +36,31 @@ def _snapshot_rows(title: str) -> list:
     return rows
 
 
+HOME_RECOVERY_TAB_CANDIDATES = (
+    "User Data",
+    "用户数据",
+    "Personal Files Recovery",
+    "恢复个人文件",
+)
+
+
+def _activate_sidebar_item(node) -> bool:
+    """Select a GTK4 ListBoxRow sidebar item or activate a legacy sidebar button."""
+    current = node
+    for _ in range(8):
+        try:
+            parent = current.get_parent()
+            if parent is None:
+                break
+            if parent.is_selection():
+                if parent.select_child(current.get_index_in_parent()):
+                    return True
+            current = parent
+        except Exception:
+            break
+    return bool(perform_action(actionable(node), 0))
+
+
 def arm_snapshot_restore(title: str, evidence: Path, *, home_only: bool = False) -> None:
     """Choose one exact deployment in the real GUI and arm its rollback."""
 
@@ -56,9 +81,12 @@ def arm_snapshot_restore(title: str, evidence: Path, *, home_only: bool = False)
         timeout=90,
     )
     if home_only:
-        tab = find_candidates(("Personal Files Recovery", "恢复个人文件"),
-                              label="Home recovery tab", timeout=30)
-        if not perform_action(actionable(tab), 0):
+        tab = find_candidates(
+            HOME_RECOVERY_TAB_CANDIDATES,
+            label="Home recovery tab",
+            timeout=30,
+        )
+        if not _activate_sidebar_item(tab):
             raise UiFailure("Could not open Home recovery tab")
         event("snapshot-scope-selected", scope="home")
     deadline = time.monotonic() + 90

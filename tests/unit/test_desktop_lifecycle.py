@@ -774,6 +774,62 @@ class DesktopLifecycleOracleTests(FeatureOracleCase):
             body[confirmation:],
         )
 
+    def test_home_recovery_tab_supports_v13_user_data_listbox_and_legacy_button(self):
+        import importlib
+        import types
+
+        fake_atspi = types.SimpleNamespace(
+            CoordType=types.SimpleNamespace(WINDOW=0, SCREEN=1),
+            StateType=types.SimpleNamespace(
+                SHOWING=0, VISIBLE=1, SENSITIVE=2, ENABLED=3, CHECKED=4, FOCUSED=5,
+                EXPANDED=6, SELECTED=7, ACTIVE=8,
+            ),
+            KeySynthType=types.SimpleNamespace(SYM=0, PRESSRELEASE=1, STRING=2),
+        )
+        fake_gi = types.SimpleNamespace(require_version=lambda *_a, **_kw: None)
+        fake_repo = types.SimpleNamespace(Atspi=fake_atspi)
+        with patch.dict(
+            sys.modules,
+            {"gi": fake_gi, "gi.repository": fake_repo},
+        ):
+            files_mod = importlib.import_module("assertions.guest.ui.files")
+            files_mod = importlib.reload(files_mod)
+
+        self.assertEqual(
+            files_mod.HOME_RECOVERY_TAB_CANDIDATES,
+            ("User Data", "用户数据", "Personal Files Recovery", "恢复个人文件"),
+        )
+
+        # Case 1: Glass Card v1.3 native Gtk.ListBox -> ListBoxRow -> Label
+        listbox = Mock()
+        listbox.get_parent.return_value = None
+        listbox.is_selection.return_value = True
+        listbox.select_child.return_value = True
+        row = Mock()
+        row.get_parent.return_value = listbox
+        row.is_selection.return_value = False
+        row.get_index_in_parent.return_value = 1
+        label = Mock()
+        label.get_parent.return_value = row
+        label.is_selection.return_value = False
+
+        with patch.object(files_mod, "perform_action") as perform_action:
+            self.assertTrue(files_mod._activate_sidebar_item(label))
+            listbox.select_child.assert_called_once_with(1)
+            perform_action.assert_not_called()
+
+        # Case 2: Legacy Gtk.Button sidebar without Atspi.Selection parent
+        legacy_button = Mock()
+        legacy_button.get_parent.return_value = None
+        legacy_button.is_selection.return_value = False
+        with (
+            patch.object(files_mod, "actionable", return_value=legacy_button) as actionable,
+            patch.object(files_mod, "perform_action", return_value=True) as perform_action,
+        ):
+            self.assertTrue(files_mod._activate_sidebar_item(legacy_button))
+            actionable.assert_called_once_with(legacy_button)
+            perform_action.assert_called_once_with(legacy_button, 0)
+
     def test_store_search_release_check_physically_drops_the_qemu_nic(self):
         runner = object.__new__(FeatureSuiteRunner)
         runner._run_shell_driver = Mock()
