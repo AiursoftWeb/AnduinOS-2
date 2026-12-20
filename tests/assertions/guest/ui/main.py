@@ -48,6 +48,7 @@ def main() -> int:
             "factory-reset-arm",
             "rescue-center-offline-restore",
             "rescue-center-boot",
+            "rescue-center-mok-enroll",
             "accounts-create",
             "accounts-change-password",
             "gdm-select-user",
@@ -158,6 +159,10 @@ def main() -> int:
             if not args.system_name or args.expected not in {"diagnosis", "Boot repair finished", "Boot repair failed"}:
                 raise UiFailure("Boot rescue requires system name and expected outcome")
             repair_offline_boot(args.system_name, args.expected, args.evidence)
+        elif args.mode == "rescue-center-mok-enroll":
+            if not args.system_name or args.expected not in {"diagnosis", "enroll"}:
+                raise UiFailure("MOK enrollment rescue requires system name and expected phase")
+            enroll_offline_boot_mok(args.system_name, args.expected, args.evidence)
         elif args.mode == "rescue-center-offline-restore":
             if not args.expected or not args.system_name:
                 raise UiFailure(

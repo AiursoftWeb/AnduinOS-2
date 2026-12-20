@@ -64,6 +64,7 @@ class FeatureSuiteRunner(
         "storage.rescue-center-offline-restore": "_exercise_rescue_center_offline_restore",
         "boot.rescue-repair": "_exercise_rescue_boot_repair",
         "boot.rescue-reject-source": "_exercise_rescue_boot_reject_source",
+        "boot.rescue-mok-enroll": "_exercise_rescue_boot_mok_enroll",
         "storage.factory-reset-preserve-home": "_exercise_factory_reset_preserve_home",
         "storage.factory-reset-erase-home": "_exercise_factory_reset_erase_home",
         "storage.factory-reset-power-loss": "_exercise_factory_reset_power_loss",
@@ -336,6 +337,7 @@ class FeatureSuiteRunner(
             "storage.rescue-center-offline-restore",
             "boot.rescue-repair",
             "boot.rescue-reject-source",
+            "boot.rescue-mok-enroll",
         }.intersection(suite.checks):
             # Block guest Internet access in QEMU throughout both recoveries;
             # explicit localhost SSH forwarding remains available for evidence.

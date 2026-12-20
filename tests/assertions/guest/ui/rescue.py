@@ -280,3 +280,67 @@ def repair_offline_boot(system_name: str, expected: str, evidence: Path) -> None
         find_candidates(("Package bootloader payload was modified",),
                         label="untrusted package payload rejection", timeout=30)
     event("rescue-boot-result", result=name(result))
+
+
+def enroll_offline_boot_mok(system_name: str, phase: str, evidence: Path) -> None:
+    """Queue the selected installation's public MOK certificate via real pointer input."""
+    if phase == "diagnosis":
+        select_rescue_installation(system_name)
+        target = find_candidates(
+            ("Open Boot repair page", "Boot repair"),
+            label="rescue-open-boot",
+            timeout=180,
+            require_enabled=True,
+        )
+        _scroll_rescue_target_into_view(target)
+        dump_accessibility(evidence / "rescue-open-boot.txt")
+        request_node_click(
+            target,
+            "rescue-open-boot",
+            semantic_target=name(target),
+            window_origin=_rescue_window_origin(target),
+        )
+        find_candidates(("Not enrolled",), label="missing MOK trust pill", timeout=180)
+        find_candidates(
+            ("Enroll boot certificate",),
+            label="MOK enrollment CTA",
+            timeout=60,
+            require_enabled=True,
+        )
+        dump_accessibility(evidence / "rescue-mok-diagnosis.txt")
+        return
+
+    enroll_btn = find_candidates(
+        ("Enroll boot certificate",),
+        label="rescue-enroll-mok",
+        timeout=60,
+        require_enabled=True,
+    )
+    _scroll_rescue_target_into_view(enroll_btn)
+    request_node_click(
+        enroll_btn,
+        "rescue-enroll-mok",
+        semantic_target=name(enroll_btn),
+        window_origin=_rescue_window_origin(enroll_btn),
+    )
+    confirmation = find_candidates(
+        ("Enroll this system's boot certificate?",),
+        label="MOK enrollment confirmation",
+        timeout=60,
+    )
+    dialog = _ancestor_containing(confirmation, "Enroll certificate", "button")
+    confirm_btn = _named_descendant(dialog, "Enroll certificate", "button")
+    dump_accessibility(evidence / "rescue-mok-confirm.txt")
+    request_node_click(
+        confirm_btn,
+        "rescue-confirm-mok",
+        semantic_target=name(confirm_btn),
+        window_origin=_rescue_window_origin(confirm_btn),
+    )
+    queued = find_candidates(
+        ("Boot certificate queued for enrollment",),
+        label="MOK queued dialog",
+        timeout=180,
+    )
+    dump_accessibility(evidence / "rescue-mok-queued.txt")
+    event("rescue-mok-queued", heading=name(queued))
