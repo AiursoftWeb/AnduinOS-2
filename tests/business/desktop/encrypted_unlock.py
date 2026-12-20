@@ -99,8 +99,31 @@ assert read_unlock_env(vendor) == {'anduinos_unlock_mode': 'graphical', 'anduino
 if fallback.is_file():
     assert read_unlock_env(fallback) == {'anduinos_unlock_mode': 'graphical', 'anduinos_unlock_gfx_pending': '0'}
 
-# Return to persistent text mode to test "Switch back to graphical unlock" next.
-back_text, back_text_err = run_helper('encryption-display', 'text')
+# Verify reverse bidirectional sync: Control Panel boot-settings-helper also
+# keeps encrypted UEFI unlock-grubenv aligned in both directions.
+boot_helper = '/usr/libexec/anduinos-control-panel/boot-settings-helper'
+for cp_mode, expected_unlock_mode in (
+    ('text-console', 'text'),
+    ('automatic', 'graphical'),
+    ('text-console', 'text'),
+):
+    cp_proc = subprocess.run(
+        [boot_helper, 'set-settings', 'unchanged', cp_mode],
+        capture_output=True, text=True, check=False,
+    )
+    assert cp_proc.returncode == 0, (cp_mode, cp_proc.returncode, cp_proc.stdout, cp_proc.stderr)
+    assert read_unlock_env(vendor) == {
+        'anduinos_unlock_mode': expected_unlock_mode,
+        'anduinos_unlock_gfx_pending': '0',
+    }, (cp_mode, read_unlock_env(vendor))
+    if fallback.is_file():
+        assert read_unlock_env(fallback) == {
+            'anduinos_unlock_mode': expected_unlock_mode,
+            'anduinos_unlock_gfx_pending': '0',
+        }, (cp_mode, read_unlock_env(fallback))
+
+# Return to persistent text mode (already text from above) to test "Switch back".
+back_text, back_text_err = run_helper('encryption-display')
 assert back_text['mode'] == 'text', back_text
 assert read_unlock_env(vendor) == {'anduinos_unlock_mode': 'text', 'anduinos_unlock_gfx_pending': '0'}
 

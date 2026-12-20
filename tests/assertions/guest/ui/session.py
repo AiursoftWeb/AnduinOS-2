@@ -734,6 +734,7 @@ def exercise_screenshot_shortcut(evidence: Path) -> None:
 
 FIRST_PARTY_GUI_APPS: tuple[tuple[str, str, bool], ...] = (
     ("control-panel", "anduinos-control-panel", True),
+    ("control-panel-startup-boot", "anduinos-control-panel --topic system.startup-boot", True),
     ("control-panel-wireless-region", "anduinos-control-panel --topic network.wireless-region", True),
     ("appearance", "anduinos-appearance", True),
     ("about", "aosver", True),
@@ -878,7 +879,10 @@ def exercise_first_party_gui_smoke(evidence: Path) -> None:
                 )
             continue
 
-        expect_modal = app_id == "control-panel-wireless-region"
+        expect_modal = app_id in {
+            "control-panel-startup-boot",
+            "control-panel-wireless-region",
+        }
         log_path = evidence / f"first-party-gui-{app_id}.log"
         started = time.monotonic()
         with log_path.open("w+", encoding="utf-8") as log_file:
