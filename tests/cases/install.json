@@ -434,7 +434,8 @@
       "desktop_contracts": false,
       "snapshots_manager": true,
       "mok_enrollment": false,
-      "encrypted": true
+      "encrypted": true,
+      "disk_bus": "nvme"
     },
     {
       "id": "uefi-nosb-offline-ext4-encrypted",

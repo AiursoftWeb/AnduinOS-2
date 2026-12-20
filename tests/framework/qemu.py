@@ -18,7 +18,7 @@ from PIL import Image, UnidentifiedImageError
 
 from .errors import ConfigurationError, ProtocolError
 from .firmware import FirmwareSelection
-from .model import Architecture, Firmware, Network
+from .model import Architecture, DiskBus, Firmware, Network
 from .process_lifecycle import parent_death_preexec
 from .qmp import QmpClient
 from .serial import SerialConsole
@@ -53,6 +53,7 @@ class QemuConfig:
     tpm_state_dir: Path | None = None
     intel_media: bool = False
     cpu_model: str | None = None
+    disk_bus: DiskBus = DiskBus.VIRTIO
 
 
 class QemuVm:
@@ -222,7 +223,11 @@ class QemuVm:
             "-drive",
             f"file={cfg.disk},if=none,id=target,format=qcow2,cache=writeback,discard=unmap",
             "-device",
-            "virtio-blk-pci,drive=target,serial=ANDUINOS-TEST-TARGET,bootindex=2",
+            (
+                "nvme,drive=target,serial=ANDUINOS-TEST-TARGET,bootindex=2"
+                if cfg.disk_bus is DiskBus.NVME
+                else "virtio-blk-pci,drive=target,serial=ANDUINOS-TEST-TARGET,bootindex=2"
+            ),
             "-netdev",
             (
                 f"user,id=net0,restrict={'on' if cfg.restrict_network else 'off'},"

@@ -73,6 +73,11 @@ class StorageMode(str, Enum):
         return self is StorageMode.WINDOWS_BOOTNEXT
 
 
+class DiskBus(str, Enum):
+    VIRTIO = "virtio"
+    NVME = "nvme"
+
+
 @dataclass(frozen=True)
 class MatrixDefaults:
     memory_mib: int
@@ -124,6 +129,7 @@ class Scenario:
     pro_entitlement: bool = True
     encrypted: bool = False
     intel_media: bool = False
+    disk_bus: DiskBus = DiskBus.VIRTIO
 
     def supports(self, architecture: Architecture) -> bool:
         return architecture in self.architectures
@@ -249,7 +255,7 @@ def _load_scenario(value: object) -> Scenario:
         "snapshots_manager",
         "mok_enrollment",
     }
-    optional = {"live_region", "storage_mode", "disk_gib", "boot_entry_loss", "pro_entitlement", "encrypted", "intel_media"}
+    optional = {"live_region", "storage_mode", "disk_gib", "boot_entry_loss", "pro_entitlement", "encrypted", "intel_media", "disk_bus"}
     if not required <= set(value) or not set(value) <= required | optional:
         raise ConfigurationError("A test case has an invalid shape")
     identifier = value["id"]
@@ -272,6 +278,7 @@ def _load_scenario(value: object) -> Scenario:
         live_mode = LiveMode(value["live_mode"])
         ssh = SshPolicy(value["ssh"])
         storage_mode = StorageMode(value.get("storage_mode", "automatic"))
+        disk_bus = DiskBus(value.get("disk_bus", "virtio"))
     except (TypeError, ValueError) as error:
         raise ConfigurationError(f"{identifier}: invalid enum value") from error
     if len(architectures) != len(set(architectures)):
@@ -388,6 +395,7 @@ def _load_scenario(value: object) -> Scenario:
         pro_entitlement=pro_entitlement,
         encrypted=encrypted,
         intel_media=intel_media,
+        disk_bus=disk_bus,
     )
 
 
