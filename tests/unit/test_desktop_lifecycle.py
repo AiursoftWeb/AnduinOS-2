@@ -1321,3 +1321,67 @@ class RescueScrollTests(unittest.TestCase):
         )
         self.assertIsNone(_parse_qmp_scroll_request(valid.replace('"steps": 4', '"steps": 40')))
         self.assertIsNone(_parse_qmp_scroll_request(valid.replace('"x_px": 640', '"x_px": -1')))
+
+    def test_rescue_mok_enroll_uses_qemu_config_variables_and_resolves_globals(self):
+        import dis
+        from business.desktop import rescue as rescue_mod
+        from framework.firmware import FirmwareSelection
+
+        fn = rescue_mod.RescueChecks._exercise_rescue_boot_mok_enroll
+        builtins_set = set(dir(__builtins__)) if not isinstance(__builtins__, dict) else set(__builtins__)
+        globals_loaded = {
+            ins.argval for ins in dis.get_instructions(fn.__code__) if ins.opname == "LOAD_GLOBAL"
+        }
+        missing = sorted(g for g in globals_loaded if g not in vars(rescue_mod) and g not in builtins_set)
+        self.assertEqual([], missing)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            template = root / "OVMF_VARS_4M.ms.fd"
+            variables = root / "uefi-vars.fd"
+            template.write_bytes(b"clean-ms-secure-boot-vars")
+            variables.write_bytes(b"old-enrolled-vars")
+            cfg = QemuConfig(
+                architecture=Architecture.AMD64,
+                firmware=Firmware.UEFI_SECURE_BOOT,
+                network=Network.ONLINE,
+                memory_mib=4096,
+                cpus=2,
+                disk_gib=25,
+                ssh_forward_port=2222,
+                iso=root / "test.iso",
+                disk=root / "disk.qcow2",
+                variables=variables,
+                firmware_selection=FirmwareSelection(code=root / "OVMF_CODE.fd", variables_template=template),
+                artifacts=root / "artifacts",
+                qemu_binary="qemu-system-x86_64",
+                acceleration="kvm",
+            )
+            serial = Mock()
+            serial.run.side_effect = [
+                CommandResult("", 0),
+                CommandResult("AnduinOS 2.0.7\n", 0),
+                CommandResult("A" * 40 + "\n", 0),
+            ]
+            vm = SimpleNamespace(
+                config=cfg,
+                serial=serial,
+                qmp=Mock(),
+                spice_socket=None,
+                start=Mock(side_effect=RuntimeError("stop-after-vars-reset")),
+            )
+            runner = object.__new__(FeatureSuiteRunner)
+            runner.options = SimpleNamespace(
+                firmware_delay_seconds=0,
+                command_timeout_seconds=10,
+                boot_timeout_seconds=10,
+            )
+            runner._prepare_power_control = Mock(return_value=root / "key")
+            artifacts = root / "artifacts"
+            artifacts.mkdir()
+            with patch.object(rescue_mod, "_power_off"), self.assertRaisesRegex(RuntimeError, "stop-after-vars-reset"):
+                runner._exercise_rescue_boot_mok_enroll(
+                    vm, SimpleNamespace(architecture=Architecture.AMD64), artifacts
+                )
+            self.assertEqual(b"clean-ms-secure-boot-vars", variables.read_bytes())
+            self.assertEqual(0o600, variables.stat().st_mode & 0o777)

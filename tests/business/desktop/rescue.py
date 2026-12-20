@@ -1,7 +1,9 @@
 """Rescue Center boot repair and offline system restoration checks."""
 
 from .context import *  # noqa: F403
+from framework.errors import ProtocolError
 from framework.grub import boot_iso_with_debug_shell
+from framework.model import Architecture
 
 
 def _validate_rescue_pointer_trace(path: Path, *, required=None) -> None:
@@ -39,7 +41,7 @@ class RescueChecks:
     def _exercise_rescue_boot_mok_enroll(self, vm, base, artifacts):
         """Simulate cleared Secure Boot MOK (BIOS reset / motherboard swap) and recover via Live Rescue Center."""
         assert vm.serial is not None and vm.qmp is not None
-        assert vm.config.firmware.variables is not None and vm.config.firmware.variables_template is not None
+        assert vm.config.variables is not None and vm.config.firmware_selection is not None
         remote = "/usr/local/lib/anduinos-rescue-mok-acceptance"
         vm.serial.run(f"install -d -m 0755 {remote}; install -d -m 0777 {remote}/evidence")
         key = self._prepare_power_control(vm, artifacts, remote)
@@ -60,7 +62,8 @@ class RescueChecks:
 
         # Replace OVMF_VARS with a fresh Microsoft-only Secure Boot template:
         # Secure Boot stays enabled, but AnduinOS MOK trust is completely gone.
-        shutil.copyfile(vm.config.firmware.variables_template, vm.config.firmware.variables)
+        shutil.copyfile(vm.config.firmware_selection.variables_template, vm.config.variables)
+        vm.config.variables.chmod(0o600)
 
         vm.start(attach_iso=True, phase="rescue-mok-live")
         assert vm.qmp is not None and vm.serial is not None
