@@ -35,7 +35,11 @@ set -euo pipefail
 python3 - <<'PY'
 import json
 from pathlib import Path
-from anduinos_secureboot.boot_chain import UNLOCK_ENV_NAME, read_unlock_env
+from anduinos_secureboot.boot_chain import (
+    UNLOCK_ENV_NAME,
+    inspect_boot_display_state,
+    read_unlock_env,
+)
 
 vendor = Path('/boot/efi/EFI/AnduinOS') / UNLOCK_ENV_NAME
 fallback = Path('/boot/efi/EFI/BOOT') / UNLOCK_ENV_NAME
@@ -48,6 +52,7 @@ payload = {
     'fallback_size': fallback.stat().st_size if fallback.is_file() else 0,
     'fallback_env': read_unlock_env(fallback) if fallback.is_file() else {},
     'control_panel_cfg': cp_cfg.read_text(encoding='utf-8') if cp_cfg.is_file() else '',
+    'display_state': inspect_boot_display_state(),
     'grub_cfg_has_text_guard': (
         'anduinos_unlock_in_text' in grub_cfg.read_text(encoding='utf-8')
         and 'anduinos_unlock_mode' in grub_cfg.read_text(encoding='utf-8')
@@ -64,44 +69,39 @@ python3 - <<'PY'
 import json
 import subprocess
 from pathlib import Path
-from anduinos_secureboot.boot_chain import UNLOCK_ENV_NAME, read_unlock_env
+from anduinos_secureboot.boot_chain import (
+    UNLOCK_ENV_NAME,
+    inspect_boot_display_state,
+    read_unlock_env,
+)
 
-helper = '/usr/libexec/anduinos-driver-center/driver-helper'
+driver_helper = '/usr/libexec/anduinos-driver-center/driver-helper'
+boot_helper = '/usr/libexec/anduinos-control-panel/boot-settings-helper'
 cp_cfg = Path('/etc/default/grub.d/99-anduinos-control-panel.cfg')
 vendor = Path('/boot/efi/EFI/AnduinOS') / UNLOCK_ENV_NAME
 fallback = Path('/boot/efi/EFI/BOOT') / UNLOCK_ENV_NAME
 
-def run_helper(*args):
-    proc = subprocess.run([helper, *args], capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, (args, proc.returncode, proc.stdout, proc.stderr)
-    # stdout MUST stay pure JSON (boot-settings-helper output must never leak).
-    data = json.loads(proc.stdout)
-    return data, proc.stderr
+# 1. Shared read-only state must report watchdog out-of-band drift after Boot 2.
+initial_state = inspect_boot_display_state()
+assert initial_state['encrypted_unlock'] is True and initial_state['legacy_stub'] is False, initial_state
+assert initial_state['effective_mode'] == 'text-console', initial_state
+assert initial_state['effective_unlock_mode'] == 'text', initial_state
+assert initial_state['out_of_band'] == 'watchdog_text', initial_state
 
-initial, initial_err = run_helper('encryption-display')
-assert initial['mode'] == 'text', initial
-assert initial['supported'] is True and initial['legacy_stub'] is False, initial
+# 2. Control Panel list-systems must emit pure JSON including unified boot_display.
+listed_proc = subprocess.run([boot_helper, 'list-systems'], capture_output=True, text=True, check=False)
+assert listed_proc.returncode == 0, (listed_proc.returncode, listed_proc.stdout, listed_proc.stderr)
+listed_data = json.loads(listed_proc.stdout)
+assert listed_data.get('boot_display') == initial_state, (listed_data.get('boot_display'), initial_state)
 
-set_text, set_text_err = run_helper('encryption-display', 'text')
-assert set_text['mode'] == 'text', set_text
-text_cp = cp_cfg.read_text(encoding='utf-8')
-assert 'GRUB_TERMINAL_OUTPUT="console"' in text_cp, text_cp
-assert read_unlock_env(vendor) == {'anduinos_unlock_mode': 'text', 'anduinos_unlock_gfx_pending': '0'}
-if fallback.is_file():
-    assert read_unlock_env(fallback) == {'anduinos_unlock_mode': 'text', 'anduinos_unlock_gfx_pending': '0'}
+# 3. Driver Center must no longer carry the removed reverse-call action.
+removed_proc = subprocess.run([driver_helper, 'encryption-display'], capture_output=True, text=True, check=False)
+assert removed_proc.returncode != 0, (removed_proc.returncode, removed_proc.stdout, removed_proc.stderr)
 
-set_gfx, set_gfx_err = run_helper('encryption-display', 'graphical')
-assert set_gfx['mode'] == 'graphical', set_gfx
-gfx_cp = cp_cfg.read_text(encoding='utf-8')
-assert 'GRUB_TERMINAL_OUTPUT="console"' not in gfx_cp, gfx_cp
-assert 'GRUB_GFXMODE="auto"' in gfx_cp, gfx_cp
-assert read_unlock_env(vendor) == {'anduinos_unlock_mode': 'graphical', 'anduinos_unlock_gfx_pending': '0'}
-if fallback.is_file():
-    assert read_unlock_env(fallback) == {'anduinos_unlock_mode': 'graphical', 'anduinos_unlock_gfx_pending': '0'}
-
-# Verify reverse bidirectional sync: Control Panel boot-settings-helper also
-# keeps encrypted UEFI unlock-grubenv aligned in both directions.
-boot_helper = '/usr/libexec/anduinos-control-panel/boot-settings-helper'
+# 4. Control Panel is the single editor: saving text-console persists 99-cfg,
+# mirrors both ESP copies, and clears watchdog out_of_band drift; switching to
+# automatic restores graphical unlock; returning to text-console prepares Boot 3/4.
+transitions = []
 for cp_mode, expected_unlock_mode in (
     ('text-console', 'text'),
     ('automatic', 'graphical'),
@@ -112,6 +112,12 @@ for cp_mode, expected_unlock_mode in (
         capture_output=True, text=True, check=False,
     )
     assert cp_proc.returncode == 0, (cp_mode, cp_proc.returncode, cp_proc.stdout, cp_proc.stderr)
+    cfg_text = cp_cfg.read_text(encoding='utf-8')
+    if cp_mode == 'text-console':
+        assert 'GRUB_TERMINAL_OUTPUT="console"' in cfg_text, cfg_text
+    else:
+        assert 'GRUB_TERMINAL_OUTPUT="console"' not in cfg_text, cfg_text
+        assert 'GRUB_GFXMODE="auto"' in cfg_text, cfg_text
     assert read_unlock_env(vendor) == {
         'anduinos_unlock_mode': expected_unlock_mode,
         'anduinos_unlock_gfx_pending': '0',
@@ -121,18 +127,16 @@ for cp_mode, expected_unlock_mode in (
             'anduinos_unlock_mode': expected_unlock_mode,
             'anduinos_unlock_gfx_pending': '0',
         }, (cp_mode, read_unlock_env(fallback))
-
-# Return to persistent text mode (already text from above) to test "Switch back".
-back_text, back_text_err = run_helper('encryption-display')
-assert back_text['mode'] == 'text', back_text
-assert read_unlock_env(vendor) == {'anduinos_unlock_mode': 'text', 'anduinos_unlock_gfx_pending': '0'}
+    after_state = inspect_boot_display_state()
+    assert after_state['effective_mode'] == cp_mode, (cp_mode, after_state)
+    assert after_state['effective_unlock_mode'] == expected_unlock_mode, (cp_mode, after_state)
+    assert after_state['out_of_band'] is None, (cp_mode, after_state)
+    transitions.append({'mode': cp_mode, 'state': after_state})
 
 print(json.dumps({
-    'initial': initial,
-    'set_text': set_text,
-    'set_gfx': set_gfx,
-    'back_text': back_text,
-    'stderrs': [initial_err, set_text_err, set_gfx_err, back_text_err],
+    'initial_state': initial_state,
+    'driver_helper_removed_rc': removed_proc.returncode,
+    'transitions': transitions,
 }, sort_keys=True))
 PY
 """
@@ -316,6 +320,16 @@ class EncryptedUnlockChecks:
         }:
             raise TestFailure(
                 f"Commit-on-success did not persist graphical unlock mode: {state_boot4}"
+            )
+        boot4_display = state_boot4.get("display_state") or {}
+        if (
+            boot4_display.get("configured_mode") != "text-console"
+            or boot4_display.get("effective_mode") != "automatic"
+            or boot4_display.get("effective_unlock_mode") != "graphical"
+            or boot4_display.get("out_of_band") != "boot_switch_graphical"
+        ):
+            raise TestFailure(
+                f"Shared state did not surface boot_switch_graphical drift after Boot 4: {boot4_display}"
             )
 
         (artifacts / "encrypted-unlock-text-fallback.json").write_text(
