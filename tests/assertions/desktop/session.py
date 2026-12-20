@@ -967,4 +967,54 @@ def _validate_first_party_gui_smoke_events(output: str) -> dict[str, object]:
     return summary
 
 
+_EXPECTED_APPEARANCE_SECTIONS = [
+    "theme",
+    "layout",
+    "taskbar",
+    "desktop",
+    "advanced",
+]
+
+
+def _validate_appearance_settings_events(output: str) -> dict[str, object]:
+    """Require real Wayland interactive verification of AnduinOS Appearance controls."""
+
+    events = _all_event_objects(output)
+    _, summary = _one_event(
+        events,
+        context="AnduinOS Appearance interactive controls",
+        event="appearance-settings-controls",
+    )
+    if summary.get("sections_verified") != _EXPECTED_APPEARANCE_SECTIONS:
+        raise TestFailure(
+            f"Appearance controls did not verify all 5 sections: {summary!r}"
+        )
+    accent_tested = summary.get("accent_tested")
+    accent_restored = summary.get("accent_restored")
+    if (
+        not isinstance(accent_tested, str)
+        or not isinstance(accent_restored, str)
+        or not accent_tested
+        or accent_tested == accent_restored
+    ):
+        raise TestFailure(
+            f"Appearance controls did not test and restore an accent color transition: {summary!r}"
+        )
+    for flag in (
+        "compact_size_preserved_across_layout",
+        "window_buttons_toggled",
+        "center_new_windows_toggled",
+        "ding_controls_sensitive",
+    ):
+        if summary.get(flag) is not True:
+            raise TestFailure(
+                f"Appearance controls failed required verification {flag!r}: {summary!r}"
+            )
+    if summary.get("fatal_stderr_count") != 0:
+        raise TestFailure(
+            f"Appearance controls reported fatal stderr diagnostics: {summary!r}"
+        )
+    return summary
+
+
 __all__ = tuple(name for name in globals() if name.startswith("_"))

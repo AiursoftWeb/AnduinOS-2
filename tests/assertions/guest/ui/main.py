@@ -78,6 +78,7 @@ def main() -> int:
             "public-wechat-tray",
             "swapcontrol-green",
             "first-party-gui-smoke",
+            "appearance-settings-controls",
             "secure-boot-green",
         ),
     )
@@ -252,6 +253,8 @@ def main() -> int:
             exercise_swapcontrol_green(args.evidence)
         elif args.mode == "first-party-gui-smoke":
             exercise_first_party_gui_smoke(args.evidence)
+        elif args.mode == "appearance-settings-controls":
+            exercise_appearance_settings_controls(args.evidence)
         else:
             raise UiFailure(f"Unhandled AT-SPI driver mode: {args.mode}")
         return 0

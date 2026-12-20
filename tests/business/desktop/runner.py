@@ -90,6 +90,7 @@ class FeatureSuiteRunner(
         "tty.tty6-branding": "_exercise_tty6_branding",
         "appearance.swapcontrol-green": "_exercise_swapcontrol_green",
         "apps.anduinos-gui-smoke": "_exercise_first_party_gui_smoke",
+        "appearance.settings-controls": "_exercise_appearance_settings_controls",
         "files.image-thumbnail": "_exercise_image_thumbnail",
         "files.video-thumbnail": "_exercise_video_thumbnail",
         "files.copy-path-context-menu": "_exercise_copy_path_context_menu",

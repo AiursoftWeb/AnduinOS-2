@@ -1009,4 +1009,568 @@ def exercise_first_party_gui_smoke(evidence: Path) -> None:
         )
 
 
+_APPEARANCE_SECTIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("theme", ("Theme & Wallpaper", "主题与壁纸")),
+    ("layout", ("Desktop Layout", "桌面布局")),
+    ("taskbar", ("Taskbar", "任务栏")),
+    ("desktop", ("Desktop & Windows", "窗口与桌面")),
+    ("advanced", ("Backup & Advanced", "备份与高级")),
+)
+_APPEARANCE_ACCENT_LABELS: dict[str, tuple[str, ...]] = {
+    "blue": ("Blue", "蓝色"),
+    "teal": ("Teal", "青色"),
+    "green": ("Green", "绿色"),
+}
+
+
+def _node_description(node) -> str:
+    try:
+        return (node.get_description() or "").strip()
+    except Exception:
+        return ""
+
+
+def _find_process_app_root(pgid: int):
+    for app_node in children(desktop()):
+        try:
+            app_pid = app_node.get_process_id()
+        except Exception:
+            continue
+        if _same_process_group(app_pid, pgid):
+            return app_node
+    return None
+
+
+def _node_matches_candidates(
+    node,
+    expected: set[str],
+    *,
+    check_description: bool = False,
+    include_descendants: bool = False,
+) -> bool:
+    values = [name(node).casefold()]
+    if check_description:
+        values.append(_node_description(node).casefold())
+    if include_descendants:
+        for child in walk(node, maximum=60):
+            child_name = name(child).casefold()
+            if child_name:
+                values.append(child_name)
+    return any(value in expected for value in values if value)
+
+
+def _find_in_process_app(
+    pgid: int,
+    candidates: tuple[str, ...],
+    *,
+    roles: set[str] | None = None,
+    check_description: bool = False,
+    include_descendants: bool = False,
+    require_enabled: bool = False,
+    timeout: float = 15.0,
+):
+    expected = {item.casefold() for item in candidates}
+    deadline = time.monotonic() + timeout
+    last_visible: list[str] = []
+    while time.monotonic() < deadline:
+        root = _find_process_app_root(pgid)
+        if root is not None:
+            nodes = [item for item in walk(root, maximum=4000) if showing(item)]
+            last_visible = [
+                f"{role(item)}:{name(item) or _node_description(item)}"
+                for item in nodes
+                if name(item) or _node_description(item)
+            ][-60:]
+            for item in nodes:
+                if roles is not None and role(item) not in roles:
+                    continue
+                if require_enabled and not enabled(item):
+                    continue
+                if _node_matches_candidates(
+                    item,
+                    expected,
+                    check_description=check_description,
+                    include_descendants=include_descendants,
+                ):
+                    return item
+        time.sleep(0.15)
+    raise UiFailure(
+        f"Timed out waiting for Appearance control {candidates!r} "
+        f"(roles={sorted(roles) if roles else 'any'}); visible={last_visible!r}"
+    )
+
+
+def _activate_appearance_node(node, label: str) -> str:
+    if role(node) == "list item":
+        try:
+            parent = node.get_parent()
+            index = node.get_index_in_parent()
+            if parent is not None and index >= 0 and parent.is_selection():
+                if parent.select_child(index):
+                    time.sleep(0.35)
+                    return "select_child"
+        except Exception:
+            pass
+    activated = perform_named_activation(node)
+    if activated is not None:
+        time.sleep(0.35)
+        return activated
+    target = actionable(node)
+    activated = perform_named_activation(target)
+    if activated is not None:
+        time.sleep(0.35)
+        return activated
+    if perform_action(target, 0):
+        time.sleep(0.35)
+        return "action-0"
+    raise UiFailure(f"Could not activate Appearance control {label!r}")
+
+
+def _activate_switch_row(node, label: str) -> str:
+    # AdwSwitchRow exposes both its outer row and an inner leaf GtkSwitch with
+    # role "switch"; the inner leaf owns the AT-SPI toggle action (see
+    # toggle_secure_shell in accounts.py).
+    descendants = list(walk(node, maximum=100))[1:]
+    leaves = [
+        item
+        for item in descendants
+        if role(item) in {"switch", "toggle button", "check box"}
+        and showing(item)
+        and not any(
+            role(child) in {"switch", "toggle button", "check box"}
+            for child in list(walk(item, maximum=60))[1:]
+        )
+    ]
+    for candidate in leaves:
+        target = actionable(candidate)
+        activated = perform_named_activation(target)
+        if activated is not None:
+            time.sleep(0.35)
+            return f"leaf-{activated}"
+        if perform_action(target, 0):
+            time.sleep(0.35)
+            return "leaf-action-0"
+    return _activate_appearance_node(node, label)
+
+
+def _gsettings_read(schema: str, key: str) -> str:
+    result = subprocess.run(
+        ("gsettings", "get", schema, key),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip()
+
+
+def _gsettings_write(schema: str, key: str, value: str) -> None:
+    if not value:
+        return
+    subprocess.run(
+        ("gsettings", "set", schema, key, value),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+
+
+def _dconf_read_raw(path: str) -> str:
+    result = subprocess.run(
+        ("dconf", "read", path),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        check=False,
+    )
+    return result.stdout.strip()
+
+
+def _dconf_restore_raw(path: str, raw: str) -> None:
+    if raw:
+        subprocess.run(
+            ("dconf", "write", path, raw),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    else:
+        subprocess.run(
+            ("dconf", "reset", path),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+def _panel_size_heights(raw: str) -> set[int]:
+    return {int(match) for match in re.findall(r":\s*(\d+)", raw)}
+
+
+def _wait_for_condition(predicate, *, timeout: float, message: str):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        last = predicate()
+        if last:
+            return last
+        time.sleep(0.15)
+    raise UiFailure(f"{message} (last={last!r})")
+
+
+def exercise_appearance_settings_controls(evidence: Path) -> None:
+    """Exercise AnduinOS Appearance 5-section interactive controls on real Wayland."""
+
+    dismiss_initial_setup()
+    executable = shutil.which("anduinos-appearance")
+    if executable is None:
+        raise UiFailure("anduinos-appearance executable is not installed")
+
+    dtp_panel_sizes_key = "/org/gnome/shell/extensions/dash-to-panel/panel-sizes"
+    dtp_positions_key = "/org/gnome/shell/extensions/dash-to-panel/panel-element-positions"
+    arc_layout_key = "/org/gnome/shell/extensions/arcmenu/menu-layout"
+    arc_height_key = "/org/gnome/shell/extensions/arcmenu/menu-height"
+    arc_loc_key = "/org/gnome/shell/extensions/arcmenu/force-menu-location"
+    arc_icon_key = "/org/gnome/shell/extensions/arcmenu/menu-button-icon-size"
+
+    saved_gsettings = {
+        ("org.gnome.desktop.interface", "accent-color"): _gsettings_read(
+            "org.gnome.desktop.interface", "accent-color"
+        ),
+        ("org.gnome.desktop.interface", "gtk-theme"): _gsettings_read(
+            "org.gnome.desktop.interface", "gtk-theme"
+        ),
+        ("org.gnome.desktop.interface", "icon-theme"): _gsettings_read(
+            "org.gnome.desktop.interface", "icon-theme"
+        ),
+        ("org.gnome.desktop.wm.preferences", "button-layout"): _gsettings_read(
+            "org.gnome.desktop.wm.preferences", "button-layout"
+        ),
+        ("org.gnome.mutter", "center-new-windows"): _gsettings_read(
+            "org.gnome.mutter", "center-new-windows"
+        ),
+    }
+    saved_dconf = {
+        key: _dconf_read_raw(key)
+        for key in (
+            dtp_panel_sizes_key,
+            dtp_positions_key,
+            arc_layout_key,
+            arc_height_key,
+            arc_loc_key,
+            arc_icon_key,
+        )
+    }
+
+    log_path = evidence / "appearance-settings-controls.log"
+    with log_path.open("w+", encoding="utf-8") as log_file:
+        process = subprocess.Popen(
+            [executable],
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        pgid = process.pid
+        try:
+            window = None
+            deadline = time.monotonic() + 45.0
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    break
+                window = _find_process_window(pgid)
+                if window is not None:
+                    break
+                time.sleep(0.2)
+            if process.poll() is not None or window is None:
+                dump_accessibility(evidence / "appearance-controls-launch-failed.txt")
+                log_file.flush()
+                raise UiFailure(
+                    "anduinos-appearance did not map a visible Wayland window: "
+                    + log_path.read_text(encoding="utf-8", errors="replace")[-600:]
+                )
+
+            # 1. Verify all 5 sidebar sections are visible.
+            verified_sections: list[str] = []
+            for section_key, labels in _APPEARANCE_SECTIONS:
+                _find_in_process_app(
+                    pgid,
+                    labels,
+                    roles={"list item"},
+                    include_descendants=True,
+                    timeout=15.0,
+                )
+                verified_sections.append(section_key)
+
+            # 2. Theme & Wallpaper: 9-color Accent Color live sync + restore.
+            initial_accent = saved_gsettings[
+                ("org.gnome.desktop.interface", "accent-color")
+            ].strip("'")
+            target_accent = "green" if initial_accent != "green" else "teal"
+            target_dot = _find_in_process_app(
+                pgid,
+                _APPEARANCE_ACCENT_LABELS[target_accent],
+                roles={"toggle button"},
+                check_description=True,
+                require_enabled=True,
+                timeout=15.0,
+            )
+            _activate_appearance_node(target_dot, f"accent-{target_accent}")
+            _wait_for_condition(
+                lambda: _gsettings_read("org.gnome.desktop.interface", "accent-color")
+                == f"'{target_accent}'",
+                timeout=10.0,
+                message=f"accent-color did not update to {target_accent!r}",
+            )
+            initial_gtk = saved_gsettings[
+                ("org.gnome.desktop.interface", "gtk-theme")
+            ].strip("'")
+            if initial_gtk.startswith("Fluent"):
+                _wait_for_condition(
+                    lambda: f"-{target_accent}"
+                    in _gsettings_read("org.gnome.desktop.interface", "gtk-theme"),
+                    timeout=10.0,
+                    message=f"Fluent gtk-theme did not sync with accent {target_accent!r}",
+                )
+            restore_accent = initial_accent if initial_accent in _APPEARANCE_ACCENT_LABELS else "blue"
+            restore_dot = _find_in_process_app(
+                pgid,
+                _APPEARANCE_ACCENT_LABELS[restore_accent],
+                roles={"toggle button"},
+                check_description=True,
+                require_enabled=True,
+                timeout=15.0,
+            )
+            _activate_appearance_node(restore_dot, f"accent-{restore_accent}")
+            _wait_for_condition(
+                lambda: _gsettings_read("org.gnome.desktop.interface", "accent-color")
+                == f"'{restore_accent}'",
+                timeout=10.0,
+                message=f"accent-color did not restore to {restore_accent!r}",
+            )
+
+            # 3. Taskbar Size (Compact=38px) preserved across Desktop Layout switch.
+            taskbar_row = _find_in_process_app(
+                pgid,
+                dict(_APPEARANCE_SECTIONS)["taskbar"],
+                roles={"list item"},
+                include_descendants=True,
+            )
+            _activate_appearance_node(taskbar_row, "section-taskbar")
+            compact_btn = _find_in_process_app(
+                pgid,
+                ("Compact", "紧凑"),
+                roles={"toggle button"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_appearance_node(compact_btn, "taskbar-compact")
+            _wait_for_condition(
+                lambda: 38 in _panel_size_heights(_dconf_read_raw(dtp_panel_sizes_key)),
+                timeout=10.0,
+                message="Taskbar Compact preset did not write 38px panel size",
+            )
+
+            layout_row = _find_in_process_app(
+                pgid,
+                dict(_APPEARANCE_SECTIONS)["layout"],
+                roles={"list item"},
+                include_descendants=True,
+            )
+            _activate_appearance_node(layout_row, "section-layout")
+            separated_card = _find_in_process_app(
+                pgid,
+                ("Separated", "分离"),
+                roles={"button"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_appearance_node(separated_card, "layout-separated")
+            _wait_for_condition(
+                lambda: "centerMonitor" in _dconf_read_raw(dtp_positions_key),
+                timeout=10.0,
+                message="Separated layout did not update panel-element-positions",
+            )
+            if 38 not in _panel_size_heights(_dconf_read_raw(dtp_panel_sizes_key)):
+                raise UiFailure(
+                    "Switching to Separated layout clobbered Compact (38px) taskbar size: "
+                    + _dconf_read_raw(dtp_panel_sizes_key)
+                )
+
+            classic_card = _find_in_process_app(
+                pgid,
+                ("Classic", "经典"),
+                roles={"button"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_appearance_node(classic_card, "layout-classic")
+            _wait_for_condition(
+                lambda: "centerMonitor" not in _dconf_read_raw(dtp_positions_key),
+                timeout=10.0,
+                message="Classic layout did not restore panel-element-positions",
+            )
+            if 38 not in _panel_size_heights(_dconf_read_raw(dtp_panel_sizes_key)):
+                raise UiFailure(
+                    "Switching back to Classic layout clobbered Compact (38px) taskbar size: "
+                    + _dconf_read_raw(dtp_panel_sizes_key)
+                )
+
+            taskbar_row = _find_in_process_app(
+                pgid,
+                dict(_APPEARANCE_SECTIONS)["taskbar"],
+                roles={"list item"},
+                include_descendants=True,
+            )
+            _activate_appearance_node(taskbar_row, "section-taskbar-restore")
+            standard_btn = _find_in_process_app(
+                pgid,
+                ("Standard", "标准"),
+                roles={"toggle button"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_appearance_node(standard_btn, "taskbar-standard")
+            _wait_for_condition(
+                lambda: 48 in _panel_size_heights(_dconf_read_raw(dtp_panel_sizes_key)),
+                timeout=10.0,
+                message="Taskbar Standard preset did not restore 48px panel size",
+            )
+
+            # 4. Desktop & Windows: DING controls sensitive + Window Buttons + Center New Windows.
+            desktop_row = _find_in_process_app(
+                pgid,
+                dict(_APPEARANCE_SECTIONS)["desktop"],
+                roles={"list item"},
+                include_descendants=True,
+            )
+            _activate_appearance_node(desktop_row, "section-desktop")
+            _find_in_process_app(
+                pgid,
+                ("Show Home Folder", "显示主目录"),
+                roles={"list item", "switch"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _find_in_process_app(
+                pgid,
+                ("Icon Size", "图标大小"),
+                roles={"list item"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            left_btn = _find_in_process_app(
+                pgid,
+                ("Left Side", "左侧"),
+                roles={"toggle button"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_appearance_node(left_btn, "window-buttons-left")
+            _wait_for_condition(
+                lambda: _gsettings_read("org.gnome.desktop.wm.preferences", "button-layout")
+                == "'close,minimize,maximize:'",
+                timeout=10.0,
+                message="Window buttons Left Side did not update button-layout",
+            )
+            right_btn = _find_in_process_app(
+                pgid,
+                ("Right Side", "右侧"),
+                roles={"toggle button"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_appearance_node(right_btn, "window-buttons-right")
+            _wait_for_condition(
+                lambda: _gsettings_read("org.gnome.desktop.wm.preferences", "button-layout")
+                == "':minimize,maximize,close'",
+                timeout=10.0,
+                message="Window buttons Right Side did not restore button-layout",
+            )
+
+            initial_center = saved_gsettings[("org.gnome.mutter", "center-new-windows")]
+            expected_flipped = "false" if initial_center == "true" else "true"
+            center_row = _find_in_process_app(
+                pgid,
+                ("Center New Windows", "新窗口居中打开"),
+                roles={"list item", "switch"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_switch_row(center_row, "center-new-windows-toggle")
+            _wait_for_condition(
+                lambda: _gsettings_read("org.gnome.mutter", "center-new-windows")
+                == expected_flipped,
+                timeout=10.0,
+                message="Center New Windows switch did not toggle org.gnome.mutter",
+            )
+            center_row = _find_in_process_app(
+                pgid,
+                ("Center New Windows", "新窗口居中打开"),
+                roles={"list item", "switch"},
+                include_descendants=True,
+                require_enabled=True,
+            )
+            _activate_switch_row(center_row, "center-new-windows-restore")
+            _wait_for_condition(
+                lambda: _gsettings_read("org.gnome.mutter", "center-new-windows")
+                == initial_center,
+                timeout=10.0,
+                message="Center New Windows switch did not restore org.gnome.mutter",
+            )
+
+            # 5. Backup & Advanced section renders cleanly.
+            advanced_row = _find_in_process_app(
+                pgid,
+                dict(_APPEARANCE_SECTIONS)["advanced"],
+                roles={"list item"},
+                include_descendants=True,
+            )
+            _activate_appearance_node(advanced_row, "section-advanced")
+            _find_in_process_app(
+                pgid,
+                ("Export GNOME settings", "导出 GNOME 设置"),
+                roles={"list item", "label"},
+                include_descendants=True,
+            )
+            _find_in_process_app(
+                pgid,
+                ("Reset desktop settings", "重置桌面设置"),
+                roles={"list item", "label"},
+                include_descendants=True,
+            )
+
+            if process.poll() is not None:
+                raise UiFailure(
+                    f"anduinos-appearance exited unexpectedly with code {process.returncode}"
+                )
+            if find_optional("polkit", timeout=0.0) is not None:
+                raise UiFailure("anduinos-appearance triggered an unexpected Polkit prompt")
+            log_file.flush()
+            fatal_lines = _first_party_gui_fatal_lines(
+                log_path.read_text(encoding="utf-8", errors="replace")
+            )
+            if fatal_lines:
+                raise UiFailure(
+                    f"anduinos-appearance emitted fatal stderr diagnostics: {fatal_lines[:5]!r}"
+                )
+
+            event(
+                "appearance-settings-controls",
+                sections_verified=verified_sections,
+                accent_tested=target_accent,
+                accent_restored=restore_accent,
+                compact_size_preserved_across_layout=True,
+                window_buttons_toggled=True,
+                center_new_windows_toggled=True,
+                ding_controls_sensitive=True,
+                fatal_stderr_count=0,
+            )
+        finally:
+            _terminate_process_group(process, pgid)
+            for (schema, key), val in saved_gsettings.items():
+                _gsettings_write(schema, key, val)
+            for path, raw in saved_dconf.items():
+                _dconf_restore_raw(path, raw)
+
+
 __all__ = tuple(name for name in globals() if not name.startswith("__"))
