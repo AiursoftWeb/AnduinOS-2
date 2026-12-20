@@ -1145,11 +1145,22 @@ flags_match = re.search(r'^\s*flags:\s*(.+)$', status, re.MULTILINE)
 assert flags_match and 'discards' in flags_match.group(1).split(), status
 
 root_table = output('dmsetup', 'table', 'anduinos-root')
-assert 'allow_discards' in root_table.split(), root_table
+root_table_tokens = set(root_table.split())
+assert 'allow_discards' in root_table_tokens, root_table
+
+disk_rotational = Path(f'/sys/block/{disk_name}/queue/rotational').read_text().strip()
+is_non_rotational = disk_rotational == '0'
+if is_non_rotational:
+    assert {'no_read_workqueue', 'no_write_workqueue'}.issubset(root_table_tokens), root_table
+else:
+    assert 'no_read_workqueue' not in root_table_tokens, root_table
+    assert 'no_write_workqueue' not in root_table_tokens, root_table
 
 dump = output('cryptsetup', 'luksDump', container_dev)
 dump_flags = re.search(r'^Flags:\s*(.*)$', dump, re.MULTILINE)
 assert dump_flags is None or 'allow-discards' not in dump_flags.group(1), dump
+assert dump_flags is None or 'no-read-workqueue' not in dump_flags.group(1), dump
+assert dump_flags is None or 'no-write-workqueue' not in dump_flags.group(1), dump
 
 disk_gran = int(Path(f'/sys/block/{disk_name}/queue/discard_granularity').read_text().strip())
 disk_max = int(Path(f'/sys/block/{disk_name}/queue/discard_max_bytes').read_text().strip())
@@ -1171,6 +1182,10 @@ assert len(root_entries) == 1 and len(root_entries[0]) == 4, root_entries
 assert root_entries[0][1:3] == [f'UUID={luks_uuid}', 'none'], root_entries[0]
 root_opts = set(root_entries[0][3].split(','))
 assert {'luks', 'discard', 'x-initrd.attach'}.issubset(root_opts), root_opts
+if is_non_rotational:
+    assert {'no-read-workqueue', 'no-write-workqueue'}.issubset(root_opts), root_opts
+else:
+    assert 'no-read-workqueue' not in root_opts and 'no-write-workqueue' not in root_opts, root_opts
 
 initrd_path = f"/boot/initrd.img-{output('uname', '-r')}"
 initrd_crypttab = output('lsinitrd', '-f', '/etc/crypttab', initrd_path)
@@ -1179,6 +1194,10 @@ assert len(initrd_root_entries) == 1 and len(initrd_root_entries[0]) == 4, initr
 assert initrd_root_entries[0][1:3] == [f'UUID={luks_uuid}', 'none'], initrd_root_entries[0]
 initrd_root_opts = set(initrd_root_entries[0][3].split(','))
 assert {'luks', 'discard', 'x-initrd.attach'}.issubset(initrd_root_opts), initrd_root_opts
+if is_non_rotational:
+    assert {'no-read-workqueue', 'no-write-workqueue'}.issubset(initrd_root_opts), initrd_root_opts
+else:
+    assert 'no-read-workqueue' not in initrd_root_opts and 'no-write-workqueue' not in initrd_root_opts, initrd_root_opts
 
 initrd_inventory = output('lsinitrd', initrd_path)
 for forbidden in ('etc/anduinos-luks/machine.key', 'anduinos-unlock.key', 'cryptsetup-keys.d/anduinos-root.key'):
@@ -1271,7 +1290,7 @@ for expected_line in ('AllowHibernation=no', 'AllowHybridSleep=no', 'AllowSuspen
 
 print(f'luks-uuid={luks_uuid}')
 print(f'root-dm={root_dm_name} discard_granularity={dm_gran} discard_max_bytes={dm_max}')
-print(f'base-disk={disk_name} discard_granularity={disk_gran} discard_max_bytes={disk_max}')
+print(f'base-disk={disk_name} rotational={disk_rotational} discard_granularity={disk_gran} discard_max_bytes={disk_max}')
 print(f'swap-dm={swap_dm_name} discard_granularity={swap_gran} discard_max_bytes={swap_max}')
 print(f'fstrim-root={fstrim_root}')
 print('encrypted-storage-trim=passed')
