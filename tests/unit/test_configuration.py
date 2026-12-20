@@ -270,6 +270,7 @@ class MatrixTests(unittest.TestCase):
                 "rescue-center-offline-restore",
                 "rescue-boot-reject-source",
                 "rescue-boot-repair",
+                "rescue-boot-mok-enroll",
                 "factory-reset-preserve-home",
                 "factory-reset-erase-home",
                 "factory-reset-repeat",

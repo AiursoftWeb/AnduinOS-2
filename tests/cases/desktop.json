@@ -161,6 +161,20 @@
       ]
     },
     {
+      "id": "rescue-boot-mok-enroll",
+      "source_cases": {
+        "amd64": "uefi-sb-online-btrfs",
+        "arm64": "uefi-sb-online-btrfs"
+      },
+      "checks": [
+        "boot.rescue-mok-enroll"
+      ],
+      "isolation": "overlay",
+      "observation_modes": [
+        "controlled"
+      ]
+    },
+    {
       "id": "factory-reset-preserve-home",
       "source_cases": {
         "amd64": "uefi-nosb-online-btrfs-ssh-enabled",

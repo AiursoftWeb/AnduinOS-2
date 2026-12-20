@@ -36,6 +36,145 @@ class RescueChecks:
     def _exercise_rescue_boot_reject_source(self, vm, base, artifacts):
         self._exercise_rescue_boot(vm, base, artifacts, damage="source")
 
+    def _exercise_rescue_boot_mok_enroll(self, vm, base, artifacts):
+        """Simulate cleared Secure Boot MOK (BIOS reset / motherboard swap) and recover via Live Rescue Center."""
+        assert vm.serial is not None and vm.qmp is not None
+        assert vm.config.firmware.variables is not None and vm.config.firmware.variables_template is not None
+        remote = "/usr/local/lib/anduinos-rescue-mok-acceptance"
+        vm.serial.run(f"install -d -m 0755 {remote}; install -d -m 0777 {remote}/evidence")
+        key = self._prepare_power_control(vm, artifacts, remote)
+        system_name = vm.serial.run(
+            ". /etc/os-release; printf '%s\\n' \"$PRETTY_NAME\""
+        ).stdout.strip().splitlines()[-1]
+        expected_fp = vm.serial.run(
+            "set -euo pipefail\n"
+            "cert=/var/lib/anduinos-grub/certificate.der\n"
+            "test -s \"$cert\"\n"
+            "openssl x509 -inform DER -in \"$cert\" -noout -fingerprint -sha1 "
+            "| cut -d= -f2 | tr -d ':' | tr '[:lower:]' '[:upper:]'\n"
+        ).stdout.strip().splitlines()[-1]
+        if len(expected_fp) != 40:
+            raise TestFailure(f"Unexpected target MOK SHA-1 fingerprint: {expected_fp!r}")
+        (artifacts / "rescue-mok-expected-fingerprint.txt").write_text(expected_fp + "\n", encoding="utf-8")
+        _power_off(vm)
+
+        # Replace OVMF_VARS with a fresh Microsoft-only Secure Boot template:
+        # Secure Boot stays enabled, but AnduinOS MOK trust is completely gone.
+        shutil.copyfile(vm.config.firmware.variables_template, vm.config.firmware.variables)
+
+        vm.start(attach_iso=True, phase="rescue-mok-live")
+        assert vm.qmp is not None and vm.serial is not None
+        boot_iso_with_debug_shell(
+            vm.qmp, vm.serial, base.architecture,
+            firmware_delay=self.options.firmware_delay_seconds,
+            spice_socket=vm.spice_socket, scratch_dir=artifacts,
+        )
+        vm.serial.timeout = self.options.command_timeout_seconds
+        vm.serial.wait_for_shell(self.options.boot_timeout_seconds)
+        preflight = vm.serial.run(
+            "set -euo pipefail\n"
+            "test -s /run/anduinos-live/environment\n"
+            "mokutil --sb-state | grep -Fx 'SecureBoot enabled'\n"
+            "enrolled=$(mokutil --list-enrolled 2>/dev/null | tr -d ':' | tr '[:lower:]' '[:upper:]' || true)\n"
+            f"! grep -Fq {shlex.quote(expected_fp)} <<< \"$enrolled\"\n"
+            "dpkg-query -W -f='${Package} ${Version} ${db:Status-Status}\\n' anduinos-rescue-center\n"
+        )
+        (artifacts / "rescue-mok-live-preflight.txt").write_text(preflight.stdout, encoding="utf-8")
+        self._wait_for_graphical_identity(vm, "live", timeout=self.options.boot_timeout_seconds)
+        live_remote = "/run/anduinos-mok-rescue-acceptance"
+        vm.serial.run(f"install -d -m 0777 {live_remote}/evidence")
+        self.driver.upload(vm.serial, live_remote)
+        vm.serial.run(_desktop_command("live", (
+            "sh", "-c", "exec setsid --fork anduinos-rescue-center "
+            ">/tmp/anduinos-mok-rescue.log 2>&1",
+        )))
+        trace = artifacts / "rescue-mok-pointer-requests.jsonl"
+        diagnosis = _run_with_qmp_key_requests(
+            vm, _desktop_command("live", (
+                "python3", f"{live_remote}/atspi_driver.py", "rescue-center-mok-enroll",
+                "--system-name", system_name, "--expected", "diagnosis",
+                "--evidence", f"{live_remote}/evidence",
+            ), managed=True), timeout=300, request_trace=trace,
+        )
+        (artifacts / "rescue-mok-diagnosis-events.jsonl").write_text(diagnosis.stdout, encoding="utf-8")
+        vm.screenshot("rescue-mok-live-diagnosis")
+        if diagnosis.returncode:
+            raise TestFailure("Live MOK diagnosis GUI failed:\n" + diagnosis.stdout[-8000:])
+
+        enrolled = _run_with_qmp_key_requests(
+            vm, _desktop_command("live", (
+                "python3", f"{live_remote}/atspi_driver.py", "rescue-center-mok-enroll",
+                "--system-name", system_name, "--expected", "enroll",
+                "--evidence", f"{live_remote}/evidence",
+            ), managed=True), timeout=300, request_trace=trace,
+        )
+        (artifacts / "rescue-mok-ui-events.jsonl").write_text(enrolled.stdout, encoding="utf-8")
+        _retrieve_tree(vm.serial, live_remote, artifacts / "rescue-mok-live-evidence")
+        vm.screenshot("rescue-mok-gui-result")
+        if enrolled.returncode:
+            raise TestFailure("Live MOK enrollment GUI failed:\n" + enrolled.stdout[-8000:])
+        _validate_rescue_pointer_trace(trace, required={
+            "rescue-select-installation", "rescue-open-boot",
+            "rescue-enroll-mok", "rescue-confirm-mok",
+        })
+        queued_check = vm.serial.run(
+            "set -euo pipefail\n"
+            "pending=$(mokutil --list-new 2>/dev/null | tr -d ':' | tr '[:lower:]' '[:upper:]')\n"
+            f"grep -Fq {shlex.quote(expected_fp)} <<< \"$pending\"\n"
+            "printf 'mok-pending-verified=true\\n'\n"
+        )
+        (artifacts / "rescue-mok-pending-check.txt").write_text(queued_check.stdout, encoding="utf-8")
+        _power_off(vm)
+
+        # Boot without ISO: shim launches MokManager so the queued MOK is confirmed via 123456.
+        vm.start(attach_iso=False, phase="rescue-mok-manager")
+        assert vm.qmp is not None and vm.serial is not None
+        try:
+            with vm.serial.capture_output():
+                delay = self.options.firmware_delay_seconds + (
+                    18 if base.architecture is Architecture.ARM64 else 8
+                )
+                time.sleep(delay)
+                vm.screenshot("rescue-mok-manager")
+                for key_name, pause in (
+                    ("down", 0.5), ("ret", 1.0),
+                    ("down", 0.5), ("ret", 1.0),
+                    ("down", 0.5), ("ret", 1.0),
+                ):
+                    vm.qmp.send_key(key_name)
+                    time.sleep(pause)
+                vm.qmp.type_text("123456", interval=0.08)
+                vm.qmp.send_key("ret")
+                time.sleep(1)
+                vm.qmp.send_key("ret")
+                try:
+                    vm.wait(180)
+                except ProtocolError:
+                    vm.screenshot("rescue-mok-manager-timeout")
+                    raise TestFailure("MokManager did not reboot after Rescue Center MOK enrollment")
+        finally:
+            vm.stop()
+
+        # Final normal boot with Secure Boot enabled and no Live ISO attached.
+        vm.start(attach_iso=False, phase="rescue-mok-recovered")
+        recovered = self._ssh_eventually(
+            vm, key,
+            "set -euo pipefail; "
+            "mokutil --sb-state | grep -Fx 'SecureBoot enabled'; "
+            "enrolled=$(mokutil --list-enrolled | tr -d ':' | tr '[:lower:]' '[:upper:]'); "
+            f"grep -Fq {shlex.quote(expected_fp)} <<< \"$enrolled\"; "
+            "test -z \"$(mokutil --list-new 2>/dev/null)\"; "
+            "systemctl is-active --quiet graphical.target; "
+            "printf 'mok-rescue-recovered=true\\n'",
+            timeout=self.options.boot_timeout_seconds,
+        )
+        (artifacts / "rescue-mok-recovered.txt").write_text(recovered + "\n", encoding="utf-8")
+        self._login_gdm_over_ssh(vm, key, timeout=120)
+        vm.screenshot("rescue-mok-recovered-gnome")
+        self._ssh(vm, key, "sudo -n /usr/local/sbin/anduinos-acceptance-poweroff")
+        self._wait_for_power_transition(vm, key, artifacts, "rescue-mok-poweroff", timeout=150)
+        vm.stop()
+
     def _exercise_rescue_boot(self, vm, base, artifacts, *, damage):
         """Exercise the ISO's actual boot repair, including independent readback."""
         assert vm.serial is not None and vm.qmp is not None
