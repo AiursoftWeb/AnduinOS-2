@@ -247,6 +247,23 @@ class SessionChecks:
             timeout=scale_for_acceleration(vm, kvm=240, non_kvm=600),
         )
 
+    def _exercise_appearance_settings_controls(
+        self,
+        vm: QemuVm,
+        base: PromotedBase,
+        artifacts: Path,
+    ) -> None:
+        """Exercise real Wayland interactive controls in AnduinOS Appearance."""
+
+        self._run_shell_driver(
+            vm,
+            base,
+            artifacts,
+            mode="appearance-settings-controls",
+            validator=_validate_appearance_settings_events,
+            timeout=scale_for_acceleration(vm, kvm=180, non_kvm=480),
+        )
+
     def _prepare_file_fixtures(
         self,
         vm: QemuVm,

@@ -1467,3 +1467,67 @@ class FirstPartyGuiSmokeTests(unittest.TestCase):
                 with_modal[1],
                 guest_session._find_process_window(42, expect_modal_subwindow=True),
             )
+
+    def test_appearance_settings_controls_validator_and_registration(self):
+        from assertions.desktop.session import _validate_appearance_settings_events
+        from assertions.guest.ui import session as guest_session
+
+        self.assertIn("appearance.settings-controls", _SHELL_DRIVER_CHECKS)
+        self.assertEqual(
+            "_exercise_appearance_settings_controls",
+            FeatureSuiteRunner.IMPLEMENTATION_METHODS["appearance.settings-controls"],
+        )
+        self.assertEqual(
+            [key for key, _labels in guest_session._APPEARANCE_SECTIONS],
+            ["theme", "layout", "taskbar", "desktop", "advanced"],
+        )
+        self.assertEqual({38}, guest_session._panel_size_heights("""'{"0":38}'"""))
+        self.assertEqual({38, 48}, guest_session._panel_size_heights("""'{"0":38,"1":48}'"""))
+
+        valid = {
+            "event": "appearance-settings-controls",
+            "sections_verified": ["theme", "layout", "taskbar", "desktop", "advanced"],
+            "accent_tested": "green",
+            "accent_restored": "blue",
+            "compact_size_preserved_across_layout": True,
+            "window_buttons_toggled": True,
+            "center_new_windows_toggled": True,
+            "ding_controls_sensitive": True,
+            "fatal_stderr_count": 0,
+        }
+        summary = _validate_appearance_settings_events(json.dumps(valid))
+        self.assertEqual("green", summary["accent_tested"])
+
+        missing_section = dict(valid, sections_verified=["theme", "layout", "taskbar", "desktop"])
+        with self.assertRaisesRegex(TestFailure, "all 5 sections"):
+            _validate_appearance_settings_events(json.dumps(missing_section))
+
+        clobbered_size = dict(valid, compact_size_preserved_across_layout=False)
+        with self.assertRaisesRegex(TestFailure, "compact_size_preserved_across_layout"):
+            _validate_appearance_settings_events(json.dumps(clobbered_size))
+
+        same_accent = dict(valid, accent_tested="blue", accent_restored="blue")
+        with self.assertRaisesRegex(TestFailure, "accent color transition"):
+            _validate_appearance_settings_events(json.dumps(same_accent))
+
+        fatal_stderr = dict(valid, fatal_stderr_count=1)
+        with self.assertRaisesRegex(TestFailure, "fatal stderr"):
+            _validate_appearance_settings_events(json.dumps(fatal_stderr))
+
+    def test_runner_scales_appearance_settings_controls_timeout(self):
+        runner = object.__new__(FeatureSuiteRunner)
+        runner._run_shell_driver = Mock()
+        base = SimpleNamespace(scenario=SimpleNamespace(id="uefi-sb-online-btrfs"))
+        artifacts = Path("/tmp/appearance-controls-artifacts")
+
+        kvm_vm = SimpleNamespace(config=SimpleNamespace(acceleration="kvm"))
+        runner._exercise_appearance_settings_controls(kvm_vm, base, artifacts)
+        self.assertEqual(180, runner._run_shell_driver.call_args.kwargs["timeout"])
+        self.assertEqual(
+            "appearance-settings-controls",
+            runner._run_shell_driver.call_args.kwargs["mode"],
+        )
+
+        tcg_vm = SimpleNamespace(config=SimpleNamespace(acceleration="tcg"))
+        runner._exercise_appearance_settings_controls(tcg_vm, base, artifacts)
+        self.assertEqual(480, runner._run_shell_driver.call_args.kwargs["timeout"])
