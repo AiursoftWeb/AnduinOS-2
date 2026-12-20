@@ -374,6 +374,16 @@
       "checks": ["storage.recovery-kernel-rollback"],
       "isolation": "overlay",
       "observation_modes": ["controlled"]
+    },
+    {
+      "id": "encrypted-unlock-text-fallback",
+      "source_cases": {
+        "amd64": "uefi-nosb-offline-btrfs-encrypted",
+        "arm64": "uefi-nosb-offline-btrfs-encrypted"
+      },
+      "checks": ["boot.encrypted-unlock-text-fallback"],
+      "isolation": "overlay",
+      "observation_modes": ["controlled"]
     }
   ]
 }

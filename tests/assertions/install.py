@@ -1207,6 +1207,20 @@ expected_dir = '/@root/boot/grub' if filesystem == 'btrfs' else '/boot/grub'
 luks_nodash = luks_uuid.replace('-', '')
 assert f'anduinos_unlock {luks_nodash} {root_fs_uuid} {expected_dir}' in efi_stub, efi_stub
 
+unlock_env = Path('/boot/efi/EFI/AnduinOS/unlock-grubenv')
+assert not unlock_env.is_symlink() and unlock_env.is_file(), unlock_env
+unlock_env_raw = unlock_env.read_bytes()
+assert len(unlock_env_raw) == 1024 and unlock_env_raw.startswith(b'# GRUB Environment Block\n'), len(unlock_env_raw)
+assert b'anduinos_unlock_gfx_pending=0\n' in unlock_env_raw, unlock_env_raw[:160]
+assert b'anduinos_unlock_mode=text' not in unlock_env_raw, unlock_env_raw[:160]
+if Path('/boot/efi/EFI/BOOT/grub.cfg').is_file():
+    fallback_env = Path('/boot/efi/EFI/BOOT/unlock-grubenv')
+    assert not fallback_env.is_symlink() and fallback_env.is_file(), fallback_env
+    assert len(fallback_env.read_bytes()) == 1024
+
+grub_cfg = Path('/boot/grub/grub.cfg').read_text(encoding='utf-8')
+assert 'anduinos_unlock_in_text' in grub_cfg and 'anduinos_unlock_mode' in grub_cfg, 'missing post-unlock text-console guard in grub.cfg'
+
 if filesystem == 'btrfs':
     root_opts_live = output('findmnt', '-n', '-o', 'OPTIONS', '/').split(',')
     assert 'discard=async' in root_opts_live, root_opts_live

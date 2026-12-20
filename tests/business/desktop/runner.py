@@ -6,6 +6,7 @@ from framework.model import Network
 from .context import *  # noqa: F403
 from .accounts import AccountChecks
 from .applications import PublicApplicationChecks
+from .encrypted_unlock import EncryptedUnlockChecks
 from .factory_reset import FactoryResetChecks
 from .input import InputChecks
 from .lifecycle import LifecycleChecks
@@ -31,6 +32,7 @@ class FeatureSuiteResult:
 
 class FeatureSuiteRunner(
     RecoveryChecks,
+    EncryptedUnlockChecks,
     KernelRollbackChecks,
     AccountChecks,
     PublicApplicationChecks,
@@ -49,6 +51,7 @@ class FeatureSuiteRunner(
     IMPLEMENTATION_METHODS = {
         "storage.automatic-snapshot-timer": "_exercise_automatic_snapshot_timer",
         "storage.recovery-kernel-rollback": "_exercise_recovery_kernel_rollback",
+        "boot.encrypted-unlock-text-fallback": "_exercise_encrypted_unlock_text_fallback",
         "voice.install-login-calibration-cache": "_exercise_voice_typing",
         "input.super-space-rime": "_exercise_rime_input",
         "system.kernel-theme-upgrade": "_exercise_kernel_theme_upgrade",
@@ -118,6 +121,7 @@ class FeatureSuiteRunner(
         full_name: str,
         password: str,
         *,
+        disk_password: str = "",
         phase_callback: Callable[[str, str, str], None] | None = None,
         check_callback: Callable[[str, str, str, str, str], None] | None = None,
     ) -> None:
@@ -125,6 +129,7 @@ class FeatureSuiteRunner(
         self.username = username
         self.full_name = full_name
         self.password = password
+        self.disk_password = disk_password
         self.phase_callback = phase_callback or (lambda _case, _suite, _phase: None)
         self.check_callback = check_callback
         self.framework_root = Path(__file__).parents[2]
@@ -319,6 +324,10 @@ class FeatureSuiteRunner(
         base: PromotedBase,
         suite: FeatureSuite,
     ) -> None:
+        if suite.id == "encrypted-unlock-text-fallback":
+            # This suite owns its entire multi-boot cold-start lifecycle
+            # (blank-screen abort -> watchdog text fallback -> switch-back).
+            return
         self.phase_callback(base.scenario.id, suite.id, "Booting verified installation base")
         if {
             "storage.recovery-kernel-rollback",
@@ -338,6 +347,18 @@ class FeatureSuiteRunner(
         vm.start(attach_iso=False, phase="feature")
         assert vm.qmp is not None and vm.serial is not None
         vm.serial.timeout = self.options.command_timeout_seconds
+        if getattr(base.scenario, "encrypted", False):
+            from framework.grub import unlock_encrypted_grub_root
+
+            unlock_encrypted_grub_root(
+                vm.qmp,
+                vm.serial,
+                self.disk_password,
+                prompt_timeout=min(180.0, float(self.options.boot_timeout_seconds)),
+                unlock_timeout=max(180.0, float(self.options.boot_timeout_seconds)),
+                artifacts=vm.config.artifacts,
+                screenshot_callback=vm.screenshot,
+            )
         vm.serial.wait_for_shell(self.options.boot_timeout_seconds)
         restoration = vm.serial.run(
             render_installed_grub_restoration(),
