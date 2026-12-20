@@ -14,12 +14,23 @@ from assertions.install import (
 )
 from business.install import ScenarioRunner, scenario_check_ids
 from framework.errors import ConfigurationError, ProtocolError
-from framework.grub import unlock_encrypted_grub_root
+from framework.grub import (
+    switch_text_unlock_to_graphics,
+    unlock_encrypted_grub_root,
+    unlock_encrypted_grub_text_root,
+    wait_for_grub_graphical_unlock_prompt,
+)
 from framework.firmware import FirmwareSelection
 from framework.model import Architecture, Filesystem, Firmware, Network, TestMatrix
-from framework.qemu import QemuConfig, QemuVm
+from framework.qemu import QemuConfig, QemuVm, haswell_cpu_model_if_supported
 from framework.serial import CommandResult, SerialConsole
-from framework.visual import grub_unlock_prompt_visible
+from framework.visual import (
+    grub_text_console_frame,
+    grub_text_menu_visible,
+    grub_text_unlock_prompt_visible,
+    grub_unlock_prompt_visible,
+    hyperfluent_grub_visible,
+)
 from unit.support import ROOT
 
 
@@ -30,6 +41,7 @@ def _write_ppm(
     *,
     background: tuple[int, int, int] = (17, 30, 50),
     border_y: int | None = None,
+    bottom_border_y: int | None = None,
     border_color: tuple[int, int, int] = (50, 129, 234),
     text_rows: tuple[int, ...] = (),
     text_x_range: tuple[int, int] | None = None,
@@ -48,6 +60,9 @@ def _write_ppm(
     if border_y is not None:
         for x in range(width * 8 // 100, width * 92 // 100):
             set_pixel(x, border_y, border_color)
+    if bottom_border_y is not None:
+        for x in range(width * 8 // 100, width * 92 // 100):
+            set_pixel(x, bottom_border_y, border_color)
 
     left, right = text_x_range or (width * 10 // 100, width * 48 // 100)
     for top in text_rows:
@@ -335,6 +350,9 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
             "lsinitrd', '-f', '/etc/crypttab'",
             "/etc/anduinos-luks/machine.key",
             "anduinos_unlock",
+            "unlock-grubenv",
+            "anduinos_unlock_gfx_pending=0",
+            "anduinos_unlock_in_text",
             "discard=async",
             "fstrim.timer",
             "fstrim', '-v', '/'",
@@ -397,3 +415,167 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
         self.assertIn('assert_toggle("encrypt_disk_swap", sensitive=True, active=True)', installer)
         self.assertIn('set_toggle("recovery_key_saved", True)', installer)
         self.assertIn('require("Disk encryption: LUKS2", "磁盘加密: LUKS2")', installer)
+
+    def test_text_console_menu_and_unlock_prompt_detectors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Plain-text unlock prompt: pure black background, white instruction + prompt rows.
+            text_prompt = _write_ppm(
+                root / "text-prompt.ppm",
+                1024,
+                768,
+                background=(0, 0, 0),
+                border_y=None,
+                text_rows=(30, 50, 70, 120, 140),
+                text_x_range=(20, 420),
+            )
+            self.assertTrue(grub_text_console_frame(text_prompt))
+            self.assertFalse(grub_text_menu_visible(text_prompt))
+            self.assertTrue(grub_text_unlock_prompt_visible(text_prompt))
+            self.assertFalse(grub_unlock_prompt_visible(text_prompt))
+
+            # Text-mode GRUB menu: pure black background + wide box borders/highlight.
+            text_menu = _write_ppm(
+                root / "text-menu.ppm",
+                1024,
+                768,
+                background=(0, 0, 0),
+                border_y=90,
+                bottom_border_y=620,
+                border_color=(210, 210, 210),
+                text_rows=(130, 160),
+                text_x_range=(80, 940),
+            )
+            self.assertTrue(grub_text_console_frame(text_menu))
+            self.assertTrue(grub_text_menu_visible(text_menu))
+            self.assertFalse(grub_text_unlock_prompt_visible(text_menu))
+
+            # Debian/Ubuntu post-unlock text menu (`menu_color_normal=cyan/blue`):
+            # pure black outer margins, flat EFI ANSI blue (0, 0, 152) interior,
+            # cyan (0, 152, 152) borders. Must NOT false-positive as HyperFluent!
+            cyan_blue_menu = root / "cyan-blue-menu.ppm"
+            width, height = 1024, 768
+            pixels = bytearray((0, 0, 0) * (width * height))
+            for y in range(60, height - 60):
+                for x in range(80, width - 80):
+                    offset = (y * width + x) * 3
+                    pixels[offset : offset + 3] = bytes((0, 0, 152))
+            for border_y in (90, 620):
+                for x in range(90, width - 90):
+                    offset = (border_y * width + x) * 3
+                    pixels[offset : offset + 3] = bytes((0, 152, 152))
+            for y in range(130, 145):
+                for x in range(110, width - 110):
+                    offset = (y * width + x) * 3
+                    pixels[offset : offset + 3] = bytes((180, 180, 180))
+            cyan_blue_menu.write_bytes(f"P6\n{width} {height}\n255\n".encode("ascii") + bytes(pixels))
+            self.assertFalse(hyperfluent_grub_visible(cyan_blue_menu))
+            self.assertTrue(grub_text_console_frame(cyan_blue_menu))
+            self.assertTrue(grub_text_menu_visible(cyan_blue_menu))
+            self.assertFalse(grub_text_unlock_prompt_visible(cyan_blue_menu))
+
+            # Graphical blue unlock screen must NOT match text-console detectors.
+            gfx_prompt = _write_ppm(
+                root / "gfx-prompt.ppm",
+                1280,
+                800,
+                background=(16, 27, 43),
+                border_y=240,
+                text_rows=(260, 280, 300, 340),
+            )
+            self.assertTrue(grub_unlock_prompt_visible(gfx_prompt))
+            self.assertFalse(grub_text_console_frame(gfx_prompt))
+            self.assertFalse(grub_text_unlock_prompt_visible(gfx_prompt))
+
+    def test_text_unlock_helper_handles_menu_prompt_and_rejects_hyperfluent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            console = _FakeUnlockConsole()
+            step = {"count": 0}
+
+            def on_return(_keys):
+                console.has_kernel_console_marker = True
+
+            def make_frame(dest: Path) -> None:
+                step["count"] += 1
+                if step["count"] == 1:
+                    # First frame: 5s text fallback menu
+                    _write_ppm(
+                        dest, 1024, 768, background=(0, 0, 0),
+                        border_y=90, bottom_border_y=620, border_color=(210, 210, 210),
+                        text_rows=(130, 160), text_x_range=(80, 940),
+                    )
+                else:
+                    # Next frames: plain-text LUKS unlock prompt
+                    _write_ppm(
+                        dest, 1024, 768, background=(0, 0, 0),
+                        border_y=None, text_rows=(30, 50, 70, 120),
+                        text_x_range=(20, 420),
+                    )
+
+            qmp = _FakeUnlockQmp(make_frame, on_return=on_return)
+            evidence = unlock_encrypted_grub_text_root(
+                qmp,
+                console,
+                "Secret-123!",
+                prompt_timeout=10.0,
+                unlock_timeout=10.0,
+                artifacts=root,
+            )
+            self.assertTrue(evidence["text_menu_seen"])
+            self.assertTrue(evidence["kernel_console_reached"])
+            self.assertEqual(qmp.typed, ["Secret-123!"])
+            self.assertEqual(qmp.keys, ["ret"])
+
+    def test_switch_text_unlock_to_graphics_selects_second_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            console = _FakeUnlockConsole()
+            switched = {"done": False}
+
+            def on_return(_keys):
+                switched["done"] = True
+
+            def make_frame(dest: Path) -> None:
+                if not switched["done"]:
+                    _write_ppm(
+                        dest, 1024, 768, background=(0, 0, 0),
+                        border_y=90, bottom_border_y=620, border_color=(210, 210, 210),
+                        text_rows=(130, 160), text_x_range=(80, 940),
+                    )
+                else:
+                    _write_ppm(
+                        dest, 1280, 800, background=(16, 27, 43),
+                        border_y=240, text_rows=(260, 280, 300, 340),
+                    )
+
+            qmp = _FakeUnlockQmp(make_frame, on_return=on_return)
+            timing = switch_text_unlock_to_graphics(
+                qmp,
+                console,
+                menu_timeout=10.0,
+                gfx_timeout=10.0,
+                artifacts=root,
+            )
+            self.assertIn("graphical_ready_seconds", timing)
+            self.assertEqual(qmp.keys, ["down", "ret"])
+
+    def test_haswell_cpu_model_selection_respects_host_architecture_and_vendor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            intel = Path(directory) / "intel"
+            intel.write_text("vendor_id\t: GenuineIntel\n", encoding="utf-8")
+            amd = Path(directory) / "amd"
+            amd.write_text("vendor_id\t: AuthenticAMD\n", encoding="utf-8")
+            self.assertEqual(
+                haswell_cpu_model_if_supported(Architecture.AMD64, "kvm", cpuinfo=intel),
+                "Haswell-noTSX-IBRS",
+            )
+            self.assertIsNone(
+                haswell_cpu_model_if_supported(Architecture.AMD64, "kvm", cpuinfo=amd)
+            )
+            self.assertIsNone(
+                haswell_cpu_model_if_supported(Architecture.AMD64, "tcg,thread=multi", cpuinfo=amd)
+            )
+            self.assertIsNone(
+                haswell_cpu_model_if_supported(Architecture.ARM64, "kvm", cpuinfo=intel)
+            )

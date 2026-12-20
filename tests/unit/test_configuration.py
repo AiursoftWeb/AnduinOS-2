@@ -286,6 +286,7 @@ class MatrixTests(unittest.TestCase):
                 "public-ghex",
                 "public-spotify",
                 "recovery-kernel-rollback",
+                "encrypted-unlock-text-fallback",
             ),
             tuple(item.id for item in suites),
         )
@@ -323,6 +324,7 @@ class MatrixTests(unittest.TestCase):
                 "uefi-nosb-online-btrfs-ssh-enabled",
                 "uefi-nosb-online-btrfs-ssh-toggle",
                 "uefi-nosb-offline-btrfs",
+                "uefi-nosb-offline-btrfs-encrypted",
             },
         )
         with self.assertRaisesRegex(ConfigurationError, "no installation base"):

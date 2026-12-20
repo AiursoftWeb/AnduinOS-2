@@ -170,6 +170,86 @@ def grub_unlock_prompt_visible(frame: Path) -> bool:
     )
 
 
+def _text_console_geometry(frame: Path) -> tuple[int, int, list[int], list[int]] | None:
+    """Inspect a black-background UEFI text console frame (non-graphical)."""
+
+    width, height, rgb = _read_ppm_rgb(frame)
+    if width < 640 or height < 400:
+        return None
+    if _is_hyperfluent_frame(width, height, rgb):
+        return None
+    # UEFI SimpleTextOutput paints light text on a pure black background.
+    # Reject blue graphical unlock (#101b2b) or any colored theme background.
+    for x_percent, y_percent in ((2, 2), (98, 2), (2, 98), (98, 98)):
+        offset = ((height * y_percent // 100) * width + width * x_percent // 100) * 3
+        red, green, blue = rgb[offset : offset + 3]
+        if max(red, green, blue) > 24:
+            return None
+
+    bright_rows: list[int] = []
+    wide_rows: list[int] = []
+    min_text_pixels = max(4, width // 300)
+    wide_threshold = width * 55 // 100
+    total_bright = 0
+    for y in range(height):
+        row_start = y * width * 3
+        bright = 0
+        for x in range(width):
+            offset = row_start + x * 3
+            red, green, _blue = rgb[offset : offset + 3]
+            # Text console foreground glyphs and borders are white/light-gray
+            # or Debian cyan (0, 152, 152); exclude flat ANSI blue background.
+            if max(red, green) >= 140:
+                bright += 1
+        total_bright += bright
+        if bright >= min_text_pixels:
+            bright_rows.append(y)
+        if bright >= wide_threshold:
+            wide_rows.append(y)
+    if total_bright < 80 or total_bright > width * height * 35 // 100:
+        return None
+    return width, height, bright_rows, wide_rows
+
+
+def grub_text_console_frame(frame: Path) -> bool:
+    """Return True for a non-graphical black-background UEFI text console screen."""
+
+    return _text_console_geometry(frame) is not None
+
+
+def grub_text_menu_visible(frame: Path) -> bool:
+    """Detect GRUB's classic text-console menu (box borders or highlight bar)."""
+
+    geometry = _text_console_geometry(frame)
+    if geometry is None:
+        return False
+    _width, _height, _bright_rows, wide_rows = geometry
+    # Stock GRUB text menu renders both horizontal frame borders and a solid
+    # light highlight bar spanning the selected entry.
+    bands = _integer_bands(wide_rows, maximum_gap=2)
+    return len(bands) >= 2
+
+
+def grub_text_unlock_prompt_visible(frame: Path) -> bool:
+    """Detect the plain-text LUKS unlock instructions and cryptomount prompt."""
+
+    geometry = _text_console_geometry(frame)
+    if geometry is None:
+        return False
+    _width, height, bright_rows, wide_rows = geometry
+    # Reject the text menu box (which has wide border/selection bars).
+    if len(_integer_bands(wide_rows, maximum_gap=2)) >= 2:
+        return False
+    upper_rows = [y for y in bright_rows if y < height * 70 // 100]
+    blocks = [
+        band
+        for band in _integer_bands(upper_rows, maximum_gap=4)
+        if band[1] - band[0] + 1 >= 5
+    ]
+    # Prompt displays banner/instructions + blank line + cryptomount prompt.
+    return len(blocks) >= 2 and len(upper_rows) >= 20
+
+
 def hyperfluent_grub_visible(frame: Path) -> bool:
     """Require the actual branded artwork, not GRUB's functional text fallback."""
 
@@ -301,6 +381,19 @@ def _is_hyperfluent_frame(width: int, height: int, rgb: bytes) -> bool:
     """Identify the packaged blue artwork, not a generic dark firmware page."""
 
     if width < 640 or height < 400:
+        return False
+    # UEFI text console (including Debian/Ubuntu menu_color_normal=cyan/blue)
+    # leaves pure-black outer margins, whereas HyperFluent fills the frame.
+    if all(
+        max(
+            rgb[
+                ((height * y_percent // 100) * width + width * x_percent // 100) * 3 :
+                ((height * y_percent // 100) * width + width * x_percent // 100) * 3 + 3
+            ]
+        )
+        <= 8
+        for x_percent, y_percent in ((2, 2), (98, 2), (2, 98), (98, 98))
+    ):
         return False
     for x_percent, y_percent in ((85, 50), (75, 55), (82, 65)):
         offset = ((height * y_percent // 100) * width + width * x_percent // 100) * 3

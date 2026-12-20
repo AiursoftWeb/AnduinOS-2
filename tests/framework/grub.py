@@ -21,6 +21,8 @@ from .visual import (
     grub_frame_difference,
     grub_frame_size,
     grub_menu_layout,
+    grub_text_menu_visible,
+    grub_text_unlock_prompt_visible,
     grub_unlock_prompt_visible,
     hyperfluent_grub_visible,
 )
@@ -221,6 +223,255 @@ def _boot_iso_from_grub_prompt(
     finally:
         command_line.close()
         keyboard.close()
+
+
+def wait_for_grub_graphical_unlock_prompt(
+    qmp: QmpClient,
+    console: SerialConsole,
+    *,
+    prompt_timeout: float,
+    artifacts: Path,
+    screenshot_callback: Callable[[str], object] | None = None,
+    screenshot_name: str = "grub-unlock-prompt",
+) -> float:
+    """Wait until two consecutive frames show the graphical GRUB LUKS2 unlock prompt."""
+
+    started = time.monotonic()
+    with console.capture_output(), tempfile.TemporaryDirectory(
+        prefix="anduinos-grub-unlock-wait-", dir=artifacts
+    ) as scratch:
+        scratch_dir = Path(scratch)
+        frame_index = 0
+        prompt_deadline = time.monotonic() + prompt_timeout
+        stable_prompt_frames = 0
+        while time.monotonic() < prompt_deadline:
+            if console.has_kernel_console_marker:
+                raise ProtocolError(
+                    "Encrypted target emitted a kernel console marker before GRUB unlock"
+                )
+            frame_index += 1
+            frame = scratch_dir / f"wait-{frame_index:04d}.ppm"
+            qmp.screendump(frame)
+            if grub_unlock_prompt_visible(frame):
+                stable_prompt_frames += 1
+                if stable_prompt_frames >= 2:
+                    if screenshot_callback is not None:
+                        screenshot_callback(screenshot_name)
+                    return time.monotonic() - started
+                time.sleep(0.5)
+            else:
+                stable_prompt_frames = 0
+                time.sleep(0.25)
+    if screenshot_callback is not None:
+        screenshot_callback(f"{screenshot_name}-missing")
+    raise ProtocolError(
+        "Timed out waiting for the graphical GRUB LUKS2 unlock prompt"
+    )
+
+
+def unlock_encrypted_grub_text_root(
+    qmp: QmpClient,
+    console: SerialConsole,
+    passphrase: str,
+    *,
+    prompt_timeout: float,
+    unlock_timeout: float,
+    artifacts: Path,
+    screenshot_callback: Callable[[str], object] | None = None,
+    screenshot_prefix: str = "grub-text",
+    max_attempts: int = 2,
+    require_no_hyperfluent_after_unlock: bool = True,
+) -> dict[str, object]:
+    """Observe text-mode LUKS2 unlock, submit passphrase, and verify text post-unlock menu."""
+
+    if not passphrase:
+        raise ProtocolError("Encrypted target boot requires a non-empty disk passphrase")
+    started = time.monotonic()
+    prompt_detected_at: float | None = None
+    text_menu_seen = False
+    post_unlock_text_menu_seen = False
+    attempts_used = 0
+    with console.capture_output(), tempfile.TemporaryDirectory(
+        prefix="anduinos-grub-text-unlock-", dir=artifacts
+    ) as scratch:
+        scratch_dir = Path(scratch)
+        frame_index = 0
+
+        def next_frame() -> Path:
+            nonlocal frame_index
+            frame_index += 1
+            destination = scratch_dir / f"text-{frame_index:04d}.ppm"
+            qmp.screendump(destination)
+            return destination
+
+        prompt_deadline = time.monotonic() + prompt_timeout
+        stable_prompt_frames = 0
+        while time.monotonic() < prompt_deadline:
+            if console.has_kernel_console_marker:
+                raise ProtocolError(
+                    "Encrypted target emitted a kernel console marker before text GRUB unlock"
+                )
+            frame = next_frame()
+            if grub_unlock_prompt_visible(frame):
+                if screenshot_callback is not None:
+                    screenshot_callback(f"{screenshot_prefix}-unexpected-graphical")
+                raise ProtocolError(
+                    "Expected text-mode GRUB LUKS2 unlock fallback, observed graphical unlock prompt"
+                )
+            if grub_text_menu_visible(frame):
+                if not text_menu_seen:
+                    text_menu_seen = True
+                    if screenshot_callback is not None:
+                        screenshot_callback(f"{screenshot_prefix}-fallback-menu")
+                stable_prompt_frames = 0
+                time.sleep(0.25)
+                continue
+            if grub_text_unlock_prompt_visible(frame):
+                stable_prompt_frames += 1
+                if stable_prompt_frames >= 2:
+                    prompt_detected_at = time.monotonic() - started
+                    break
+                time.sleep(0.4)
+            else:
+                stable_prompt_frames = 0
+                time.sleep(0.25)
+        if prompt_detected_at is None:
+            if screenshot_callback is not None:
+                screenshot_callback(f"{screenshot_prefix}-prompt-missing")
+            raise ProtocolError(
+                "Timed out waiting for the text-mode GRUB LUKS2 unlock prompt"
+            )
+        if screenshot_callback is not None:
+            screenshot_callback(f"{screenshot_prefix}-unlock-prompt")
+
+        total_deadline = time.monotonic() + unlock_timeout
+        per_attempt_window = max(60.0, unlock_timeout / max(1, max_attempts))
+        for attempt in range(1, max_attempts + 1):
+            attempts_used = attempt
+            qmp.type_text(passphrase, interval=0.08)
+            qmp.send_key("ret", hold_ms=150)
+            attempt_deadline = min(total_deadline, time.monotonic() + per_attempt_window)
+            while time.monotonic() < attempt_deadline:
+                if console.has_kernel_console_marker:
+                    elapsed = round(time.monotonic() - started, 2)
+                    evidence = {
+                        "mode": "text",
+                        "text_menu_seen": text_menu_seen,
+                        "post_unlock_text_menu_seen": post_unlock_text_menu_seen,
+                        "prompt_detected_seconds": round(prompt_detected_at, 2),
+                        "attempts": attempts_used,
+                        "kernel_console_reached": True,
+                        "elapsed_seconds": elapsed,
+                    }
+                    (artifacts / f"{screenshot_prefix}-unlock.txt").write_text(
+                        "\n".join(f"{key}={value}" for key, value in evidence.items()) + "\n",
+                        encoding="utf-8",
+                    )
+                    return evidence
+                frame = next_frame()
+                if require_no_hyperfluent_after_unlock and hyperfluent_grub_visible(frame):
+                    if screenshot_callback is not None:
+                        screenshot_callback(f"{screenshot_prefix}-unexpected-hyperfluent")
+                    raise ProtocolError(
+                        "Post-unlock GRUB menu switched back to graphical HyperFluent theme instead of staying on text console"
+                    )
+                if not post_unlock_text_menu_seen and grub_text_menu_visible(frame):
+                    post_unlock_text_menu_seen = True
+                    if screenshot_callback is not None:
+                        screenshot_callback(f"{screenshot_prefix}-post-unlock-menu")
+                time.sleep(0.35)
+            if attempt < max_attempts:
+                if screenshot_callback is not None:
+                    screenshot_callback(f"{screenshot_prefix}-retry-{attempt}")
+        if screenshot_callback is not None:
+            screenshot_callback(f"{screenshot_prefix}-timeout")
+        raise ProtocolError(
+            f"Text-mode GRUB LUKS2 unlock did not reach Linux kernel console after {attempts_used} attempt(s)"
+        )
+
+
+def switch_text_unlock_to_graphics(
+    qmp: QmpClient,
+    console: SerialConsole,
+    *,
+    menu_timeout: float,
+    gfx_timeout: float,
+    artifacts: Path,
+    screenshot_callback: Callable[[str], object] | None = None,
+    screenshot_prefix: str = "grub-switch-gfx",
+) -> dict[str, float]:
+    """Select 'Switch back to graphical unlock' from the text-mode menu."""
+
+    started = time.monotonic()
+    with console.capture_output(), tempfile.TemporaryDirectory(
+        prefix="anduinos-grub-switch-gfx-", dir=artifacts
+    ) as scratch:
+        scratch_dir = Path(scratch)
+        frame_index = 0
+
+        def next_frame() -> Path:
+            nonlocal frame_index
+            frame_index += 1
+            destination = scratch_dir / f"switch-{frame_index:04d}.ppm"
+            qmp.screendump(destination)
+            return destination
+
+        menu_deadline = time.monotonic() + menu_timeout
+        menu_detected_at: float | None = None
+        while time.monotonic() < menu_deadline:
+            if console.has_kernel_console_marker:
+                raise ProtocolError(
+                    "Encrypted target reached kernel console before text unlock menu appeared"
+                )
+            frame = next_frame()
+            if grub_unlock_prompt_visible(frame):
+                if screenshot_callback is not None:
+                    screenshot_callback(f"{screenshot_prefix}-unexpected-graphical")
+                raise ProtocolError(
+                    "Expected text-mode unlock menu before switching back to graphics, observed graphical prompt"
+                )
+            if grub_text_menu_visible(frame):
+                menu_detected_at = time.monotonic() - started
+                break
+            time.sleep(0.1)
+        if menu_detected_at is None:
+            if screenshot_callback is not None:
+                screenshot_callback(f"{screenshot_prefix}-menu-missing")
+            raise ProtocolError("Timed out waiting for the text-mode GRUB unlock menu")
+
+        # Stop countdown immediately and highlight "Switch back to graphical unlock".
+        qmp.send_key("down", hold_ms=100)
+        time.sleep(0.25)
+        if screenshot_callback is not None:
+            screenshot_callback(f"{screenshot_prefix}-menu-selected")
+        qmp.send_key("ret", hold_ms=120)
+
+        gfx_deadline = time.monotonic() + gfx_timeout
+        stable_gfx = 0
+        while time.monotonic() < gfx_deadline:
+            if console.has_kernel_console_marker:
+                raise ProtocolError(
+                    "Encrypted target reached kernel console without showing graphical unlock prompt"
+                )
+            frame = next_frame()
+            if grub_unlock_prompt_visible(frame):
+                stable_gfx += 1
+                if stable_gfx >= 2:
+                    if screenshot_callback is not None:
+                        screenshot_callback(f"{screenshot_prefix}-graphical-prompt")
+                    return {
+                        "menu_detected_seconds": round(menu_detected_at, 2),
+                        "graphical_ready_seconds": round(time.monotonic() - started, 2),
+                    }
+                time.sleep(0.4)
+            else:
+                stable_gfx = 0
+                time.sleep(0.25)
+        if screenshot_callback is not None:
+            screenshot_callback(f"{screenshot_prefix}-graphical-missing")
+        raise ProtocolError(
+            "Selecting 'Switch back to graphical unlock' did not show the graphical prompt"
+        )
 
 
 def unlock_encrypted_grub_root(

@@ -52,6 +52,7 @@ class QemuConfig:
     tpm: bool = False
     tpm_state_dir: Path | None = None
     intel_media: bool = False
+    cpu_model: str | None = None
 
 
 class QemuVm:
@@ -251,7 +252,7 @@ class QemuVm:
                 "-machine",
                 machine,
                 "-cpu",
-                "host" if cfg.acceleration == "kvm" else "max",
+                cfg.cpu_model or ("host" if cfg.acceleration == "kvm" else "max"),
             ]
             if not cfg.intel_media:
                 command += ["-device", "virtio-vga,id=video0"]
@@ -261,7 +262,7 @@ class QemuVm:
                     "driver=cfi.pflash01,property=secure,value=on",
                 ]
         else:
-            cpu = "host" if cfg.acceleration == "kvm" else "neoverse-n1"
+            cpu = cfg.cpu_model or ("host" if cfg.acceleration == "kvm" else "neoverse-n1")
             command += [
                 "-machine",
                 "virt,gic-version=3",
@@ -519,6 +520,23 @@ def scale_for_acceleration(vm: object, *, kvm: _T, non_kvm: _T) -> _T:
     """Select the KVM or emulated (TCG) budget for a VM."""
 
     return kvm if is_kvm_vm(vm) else non_kvm
+
+
+def haswell_cpu_model_if_supported(
+    architecture: Architecture,
+    acceleration: str,
+    *,
+    cpuinfo: Path = Path("/proc/cpuinfo"),
+) -> str | None:
+    """Return a Haswell CPU model for legacy-Intel amd64 KVM tests when host supports it."""
+
+    if architecture is not Architecture.AMD64 or acceleration != "kvm":
+        return None
+    try:
+        info = cpuinfo.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return None
+    return "Haswell-noTSX-IBRS" if "GenuineIntel" in info else None
 
 
 def allocate_tcp_port() -> int:

@@ -542,6 +542,7 @@ def _scenario_worker_entry(
             defaults.username,
             defaults.full_name,
             defaults.password,
+            disk_password=defaults.disk_password,
             phase_callback=sink.suite_phase,
             check_callback=sink.suite_check,
         )

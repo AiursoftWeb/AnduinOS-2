@@ -182,6 +182,7 @@ def main(argv: list[str] | None = None) -> int:
                             matrix.defaults.username,
                             matrix.defaults.full_name,
                             matrix.defaults.password,
+                            disk_password=matrix.defaults.disk_password,
                             phase_callback=dashboard.suite_phase,
                             check_callback=dashboard.suite_check,
                         )
