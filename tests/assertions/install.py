@@ -8,7 +8,7 @@ import shlex
 from pathlib import Path
 
 from framework.errors import TestFailure
-from framework.model import Architecture, Firmware, Network, Scenario, SshPolicy
+from framework.model import Architecture, DiskBus, Firmware, Network, Scenario, SshPolicy
 from framework.serial import SerialConsole
 
 
@@ -1104,7 +1104,11 @@ RECOVERY
 
 
 
-def _encrypted_storage_and_trim_contract_script(filesystem: str) -> str:
+def _encrypted_storage_and_trim_contract_script(
+    filesystem: str,
+    *,
+    expect_non_rotational: bool = False,
+) -> str:
     """Return the installed LUKS2 encryption, TRIM passthrough, and swap contract."""
 
     return r"""
@@ -1120,6 +1124,7 @@ def output(*args):
     return subprocess.check_output(args, text=True).strip()
 
 filesystem = __FILESYSTEM__
+expect_non_rotational = __EXPECT_NON_ROTATIONAL__
 root_source = output('findmnt', '-n', '-o', 'SOURCE', '/').split('[')[0]
 root_fs_uuid = str(UUID(output('findmnt', '-n', '-o', 'UUID', '/')))
 assert root_source == '/dev/mapper/anduinos-root', root_source
@@ -1149,10 +1154,12 @@ root_table_tokens = set(root_table.split())
 assert 'allow_discards' in root_table_tokens, root_table
 
 disk_rotational = Path(f'/sys/block/{disk_name}/queue/rotational').read_text().strip()
-is_non_rotational = disk_rotational == '0'
-if is_non_rotational:
+if expect_non_rotational:
+    assert disk_name.startswith('nvme'), (disk_name, container_dev)
+    assert disk_rotational == '0', (disk_name, disk_rotational)
     assert {'no_read_workqueue', 'no_write_workqueue'}.issubset(root_table_tokens), root_table
 else:
+    assert disk_rotational == '1', (disk_name, disk_rotational)
     assert 'no_read_workqueue' not in root_table_tokens, root_table
     assert 'no_write_workqueue' not in root_table_tokens, root_table
 
@@ -1182,7 +1189,7 @@ assert len(root_entries) == 1 and len(root_entries[0]) == 4, root_entries
 assert root_entries[0][1:3] == [f'UUID={luks_uuid}', 'none'], root_entries[0]
 root_opts = set(root_entries[0][3].split(','))
 assert {'luks', 'discard', 'x-initrd.attach'}.issubset(root_opts), root_opts
-if is_non_rotational:
+if expect_non_rotational:
     assert {'no-read-workqueue', 'no-write-workqueue'}.issubset(root_opts), root_opts
 else:
     assert 'no-read-workqueue' not in root_opts and 'no-write-workqueue' not in root_opts, root_opts
@@ -1194,7 +1201,7 @@ assert len(initrd_root_entries) == 1 and len(initrd_root_entries[0]) == 4, initr
 assert initrd_root_entries[0][1:3] == [f'UUID={luks_uuid}', 'none'], initrd_root_entries[0]
 initrd_root_opts = set(initrd_root_entries[0][3].split(','))
 assert {'luks', 'discard', 'x-initrd.attach'}.issubset(initrd_root_opts), initrd_root_opts
-if is_non_rotational:
+if expect_non_rotational:
     assert {'no-read-workqueue', 'no-write-workqueue'}.issubset(initrd_root_opts), initrd_root_opts
 else:
     assert 'no-read-workqueue' not in initrd_root_opts and 'no-write-workqueue' not in initrd_root_opts, initrd_root_opts
@@ -1295,7 +1302,10 @@ print(f'swap-dm={swap_dm_name} discard_granularity={swap_gran} discard_max_bytes
 print(f'fstrim-root={fstrim_root}')
 print('encrypted-storage-trim=passed')
 ENCRYPTED
-""".replace("__FILESYSTEM__", repr(filesystem))
+""".replace("__FILESYSTEM__", repr(filesystem)).replace(
+        "__EXPECT_NON_ROTATIONAL__",
+        repr(bool(expect_non_rotational)),
+    )
 
 
 def assert_encrypted_storage_and_trim_contract(
@@ -1309,7 +1319,12 @@ def assert_encrypted_storage_and_trim_contract(
         raise TestFailure("Encrypted storage/TRIM check used for an unencrypted scenario")
     _record(
         console,
-        _encrypted_storage_and_trim_contract_script(scenario.filesystem.value),
+        _encrypted_storage_and_trim_contract_script(
+            scenario.filesystem.value,
+            expect_non_rotational=(
+                getattr(scenario, "disk_bus", DiskBus.VIRTIO) is DiskBus.NVME
+            ),
+        ),
         evidence / "installed-encrypted-trim.txt",
         timeout=120,
     )

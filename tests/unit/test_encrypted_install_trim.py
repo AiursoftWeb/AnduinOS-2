@@ -119,17 +119,20 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
         self.assertIs(Firmware.UEFI_NO_SECURE_BOOT, btrfs_case.firmware)
         self.assertTrue(btrfs_case.pro_entitlement)
         self.assertTrue(btrfs_case.snapshots_manager)
+        self.assertEqual("nvme", btrfs_case.disk_bus.value)
         ext4_case = encrypted[1]
         self.assertEqual((Architecture.AMD64, Architecture.ARM64), ext4_case.architectures)
         self.assertIs(Firmware.UEFI_NO_SECURE_BOOT, ext4_case.firmware)
         self.assertIs(Filesystem.EXT4, ext4_case.filesystem)
         self.assertTrue(ext4_case.pro_entitlement)
         self.assertFalse(ext4_case.snapshots_manager)
+        self.assertEqual("virtio", ext4_case.disk_bus.value)
 
     def test_matrix_rejects_invalid_encrypted_scenario_combinations(self):
         raw = json.loads((ROOT / "cases/install.json").read_text(encoding="utf-8"))
         for mutation in (
             {"encrypted": "yes"},
+            {"disk_bus": "ide"},
             {"firmware": "bios", "architectures": ["amd64"]},
             {"pro_entitlement": False},
             {"storage_mode": "manual-small-disk", "disk_gib": 23},
@@ -338,8 +341,12 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
         self.assertIn("assert 'luks_uuid' not in binding", plain_script)
 
     def test_encrypted_storage_and_trim_contract_script_covers_full_stack(self):
-        script = _encrypted_storage_and_trim_contract_script("btrfs")
+        script = _encrypted_storage_and_trim_contract_script("btrfs", expect_non_rotational=True)
         for token in (
+            "expect_non_rotational = True",
+            "disk_name.startswith('nvme')",
+            "disk_rotational == '0'",
+            "disk_rotational == '1'",
             "/dev/mapper/anduinos-root",
             "['crypt', 'part', 'disk']",
             "allow_discards",
@@ -367,6 +374,54 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
             "AllowHibernation=no",
         ):
             self.assertIn(token, script)
+        ext4_script = _encrypted_storage_and_trim_contract_script("ext4", expect_non_rotational=False)
+        self.assertIn("expect_non_rotational = False", ext4_script)
+
+    def test_qemu_nvme_disk_bus_emits_nvme_device_with_serial_and_bootindex(self):
+        from framework.model import DiskBus
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for arch, binary in (
+                (Architecture.AMD64, "qemu-system-x86_64"),
+                (Architecture.ARM64, "qemu-system-aarch64"),
+            ):
+                with self.subTest(arch=arch):
+                    config = QemuConfig(
+                        architecture=arch,
+                        firmware=Firmware.UEFI_NO_SECURE_BOOT,
+                        network=Network.OFFLINE,
+                        memory_mib=4096,
+                        cpus=2,
+                        disk_gib=50,
+                        ssh_forward_port=2222,
+                        iso=root / "test.iso",
+                        disk=root / "target.qcow2",
+                        variables=root / "OVMF_VARS.fd",
+                        firmware_selection=FirmwareSelection(
+                            code=root / "OVMF_CODE.fd",
+                            variables_template=root / "OVMF_VARS.fd",
+                        ),
+                        artifacts=root / "artifacts",
+                        qemu_binary=binary,
+                        acceleration="tcg",
+                        restrict_network=True,
+                        disk_bus=DiskBus.NVME,
+                    )
+                    vm = QemuVm(config)
+                    vm._runtime = tempfile.TemporaryDirectory()
+                    try:
+                        cmd = vm.command(attach_iso=False)
+                    finally:
+                        vm._runtime.cleanup()
+                    self.assertIn(
+                        "nvme,drive=target,serial=ANDUINOS-TEST-TARGET,bootindex=2",
+                        cmd,
+                    )
+                    self.assertNotIn(
+                        "virtio-blk-pci,drive=target,serial=ANDUINOS-TEST-TARGET,bootindex=2",
+                        cmd,
+                    )
 
     def test_show_target_grub_once_opens_and_closes_luks2_with_keyfile(self):
         matrix = TestMatrix.load(ROOT / "cases/install.json")

@@ -1,6 +1,7 @@
 """One installation scenario coordinated through explicit business phases."""
 
 from .context import *  # noqa: F403
+from framework.model import DiskBus
 from .access import AccessChecks
 from .boot import BootChecks
 from .contracts import InstallationContracts
@@ -351,6 +352,7 @@ class ScenarioRunner(
             tpm=use_tpm,
             tpm_state_dir=(artifacts / "tpm-state") if use_tpm else None,
             intel_media=getattr(scenario, "intel_media", False),
+            disk_bus=getattr(scenario, "disk_bus", DiskBus.VIRTIO),
         )
         return QemuVm(config)
 
