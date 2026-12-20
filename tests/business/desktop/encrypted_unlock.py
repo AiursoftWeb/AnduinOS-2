@@ -81,43 +81,63 @@ cp_cfg = Path('/etc/default/grub.d/99-anduinos-control-panel.cfg')
 vendor = Path('/boot/efi/EFI/AnduinOS') / UNLOCK_ENV_NAME
 fallback = Path('/boot/efi/EFI/BOOT') / UNLOCK_ENV_NAME
 
-# 1. Shared read-only state must report watchdog out-of-band drift after Boot 2.
+# 1. Single-source read-only state must report text-console after Boot 2 watchdog
+#    with no out_of_band drift key and no GRUB_TERMINAL_OUTPUT="console" in 99-cfg.
 initial_state = inspect_boot_display_state()
 assert initial_state['encrypted_unlock'] is True and initial_state['legacy_stub'] is False, initial_state
 assert initial_state['effective_mode'] == 'text-console', initial_state
 assert initial_state['effective_unlock_mode'] == 'text', initial_state
-assert initial_state['out_of_band'] == 'watchdog_text', initial_state
+assert 'out_of_band' not in initial_state, initial_state
 
-# 2. Control Panel list-systems must emit pure JSON including unified boot_display.
+# 2. Control Panel list-systems must emit pure JSON including boot_display.
 listed_proc = subprocess.run([boot_helper, 'list-systems'], capture_output=True, text=True, check=False)
 assert listed_proc.returncode == 0, (listed_proc.returncode, listed_proc.stdout, listed_proc.stderr)
 listed_data = json.loads(listed_proc.stdout)
 assert listed_data.get('boot_display') == initial_state, (listed_data.get('boot_display'), initial_state)
 
-# 3. Driver Center must no longer carry the removed reverse-call action.
+# 3. Driver Center must not carry the removed reverse-call action.
 removed_proc = subprocess.run([driver_helper, 'encryption-display'], capture_output=True, text=True, check=False)
 assert removed_proc.returncode != 0, (removed_proc.returncode, removed_proc.stdout, removed_proc.stderr)
 
-# 4. Control Panel is the single editor: saving text-console persists 99-cfg,
-# mirrors both ESP copies, and clears watchdog out_of_band drift; switching to
-# automatic restores graphical unlock; returning to text-console prepares Boot 3/4.
+# 4. Legacy cleanup + resolution preservation: plant a leftover console line plus
+#    Large text GRUB_GFXMODE in 99-cfg, save text-console, and verify console is
+#    stripped while GRUB_GFXMODE is preserved and both ESP copies hold text/0.
+cp_cfg.parent.mkdir(parents=True, exist_ok=True)
+cp_cfg.write_text(
+    '# Managed by AnduinOS Control Panel.\n'
+    'ANDUINOS_BOOT_TIMEOUT_POLICY=automatic\n'
+    'GRUB_GFXMODE="1440x900,1280x800,1280x720,1024x768,auto"\n'
+    'GRUB_GFXPAYLOAD_LINUX="auto"\n'
+    'GRUB_TERMINAL_OUTPUT="console"\n',
+    encoding='utf-8',
+)
+cleanup_proc = subprocess.run(
+    [boot_helper, 'set-settings', 'automatic', 'text-console'],
+    capture_output=True, text=True, check=False,
+)
+assert cleanup_proc.returncode == 0, (cleanup_proc.returncode, cleanup_proc.stdout, cleanup_proc.stderr)
+cleaned_cfg = cp_cfg.read_text(encoding='utf-8')
+assert 'GRUB_TERMINAL_OUTPUT=' not in cleaned_cfg, cleaned_cfg
+assert 'GRUB_GFXMODE="1440x900,1280x800,1280x720,1024x768,auto"' in cleaned_cfg, cleaned_cfg
+assert read_unlock_env(vendor) == {'anduinos_unlock_mode': 'text', 'anduinos_unlock_gfx_pending': '0'}
+if fallback.is_file():
+    assert read_unlock_env(fallback) == {'anduinos_unlock_mode': 'text', 'anduinos_unlock_gfx_pending': '0'}
+
+# 5. Fast-path toggles on encrypted UEFI mirror both ESP copies without writing
+#    GRUB_TERMINAL_OUTPUT="console", preserving large-text for Boot 4 Switch back.
 transitions = []
 for cp_mode, expected_unlock_mode in (
-    ('text-console', 'text'),
-    ('automatic', 'graphical'),
+    ('large-text', 'graphical'),
     ('text-console', 'text'),
 ):
     cp_proc = subprocess.run(
-        [boot_helper, 'set-settings', 'unchanged', cp_mode],
+        [boot_helper, 'set-settings', 'automatic', cp_mode],
         capture_output=True, text=True, check=False,
     )
     assert cp_proc.returncode == 0, (cp_mode, cp_proc.returncode, cp_proc.stdout, cp_proc.stderr)
     cfg_text = cp_cfg.read_text(encoding='utf-8')
-    if cp_mode == 'text-console':
-        assert 'GRUB_TERMINAL_OUTPUT="console"' in cfg_text, cfg_text
-    else:
-        assert 'GRUB_TERMINAL_OUTPUT="console"' not in cfg_text, cfg_text
-        assert 'GRUB_GFXMODE="auto"' in cfg_text, cfg_text
+    assert 'GRUB_TERMINAL_OUTPUT=' not in cfg_text, cfg_text
+    assert 'GRUB_GFXMODE="1440x900,1280x800,1280x720,1024x768,auto"' in cfg_text, cfg_text
     assert read_unlock_env(vendor) == {
         'anduinos_unlock_mode': expected_unlock_mode,
         'anduinos_unlock_gfx_pending': '0',
@@ -130,7 +150,6 @@ for cp_mode, expected_unlock_mode in (
     after_state = inspect_boot_display_state()
     assert after_state['effective_mode'] == cp_mode, (cp_mode, after_state)
     assert after_state['effective_unlock_mode'] == expected_unlock_mode, (cp_mode, after_state)
-    assert after_state['out_of_band'] is None, (cp_mode, after_state)
     transitions.append({'mode': cp_mode, 'state': after_state})
 
 print(json.dumps({
@@ -323,13 +342,13 @@ class EncryptedUnlockChecks:
             )
         boot4_display = state_boot4.get("display_state") or {}
         if (
-            boot4_display.get("configured_mode") != "text-console"
-            or boot4_display.get("effective_mode") != "automatic"
+            boot4_display.get("configured_mode") != "large-text"
+            or boot4_display.get("effective_mode") != "large-text"
             or boot4_display.get("effective_unlock_mode") != "graphical"
-            or boot4_display.get("out_of_band") != "boot_switch_graphical"
+            or "out_of_band" in boot4_display
         ):
             raise TestFailure(
-                f"Shared state did not surface boot_switch_graphical drift after Boot 4: {boot4_display}"
+                f"Switch back did not immediately restore preserved graphical mode without desktop Apply: {boot4_display}"
             )
 
         (artifacts / "encrypted-unlock-text-fallback.json").write_text(
