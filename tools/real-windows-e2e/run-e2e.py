@@ -158,7 +158,8 @@ def run_e2e(args: argparse.Namespace) -> int:
             ["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(golden_disk), str(overlay_qcow2)],
             check=True,
         )
-        shutil.copy2(golden_vars, vars_copy)
+        shutil.copyfile(golden_vars, vars_copy)
+        os.chmod(vars_copy, 0o644)
 
         # Phase 1: Boot AnduinOS Live ISO and install alongside real Windows.
         print(f"[E2E] Phase 1: Booting AnduinOS Live ISO ({iso_path.name})...")
