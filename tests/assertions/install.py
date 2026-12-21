@@ -170,6 +170,7 @@ RELEASE_CONTRACT_CHECKS = (
     "desktop.switcheroo-control",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
+    "hardware.controller-udev-rules",
     "terminal.ptyxis-initial-size",
     "desktop.mime-defaults",
     "desktop.torrent-client",
@@ -2202,6 +2203,30 @@ for dev in /sys/block/nvme* /sys/block/sd* /sys/block/mmcblk*; do
             ;;
     esac
 done
+"""
+    elif identifier == "hardware.controller-udev-rules":
+        script = r"""
+set -euo pipefail
+pkg_status=$(dpkg-query -W -f='${db:Status-Abbrev}' steam-devices)
+printf 'steam-devices=%s\n' "$pkg_status"
+printf '%s\n' "$pkg_status" | grep -Eq '^(ii|hi) '
+input_rules=/usr/lib/udev/rules.d/60-steam-input.rules
+vr_rules=/usr/lib/udev/rules.d/60-steam-vr.rules
+for rules in "$input_rules" "$vr_rules"; do
+    if [ ! -s "$rules" ]; then
+        printf 'Missing controller udev rules: %s\n' "$rules" >&2
+        exit 1
+    fi
+done
+udevadm verify "$input_rules" "$vr_rules"
+grep -Fq 'KERNEL=="uinput"' "$input_rules"
+grep -Fq 'TAG+="uaccess"' "$input_rules"
+grep -Fq 'OPTIONS+="static_node=uinput"' "$input_rules"
+grep -Fq '057e' "$input_rules"
+grep -Fq '0ce6' "$input_rules"
+if modinfo uinput >/dev/null 2>&1 || [ -e /dev/uinput ]; then
+    test -c /dev/uinput
+fi
 """
     elif identifier == "boot.plymouth-theme-selection":
         script = r"""
