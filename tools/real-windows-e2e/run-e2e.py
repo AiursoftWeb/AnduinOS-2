@@ -225,11 +225,9 @@ def run_e2e(args: argparse.Namespace) -> int:
             qmp.click(1066, 686)
             time.sleep(2.0)
 
-        # Dismiss any GNOME Software notification toast covering bottom-right, then click Apply Layout & Install
-        qmp.click(1255, 670)
-        time.sleep(0.5)
+        # Click Apply Layout & Install + confirm modal
         qmp.click(1066, 686)
-        time.sleep(2.0)
+        time.sleep(2.5)
         qmp.click(640, 485)
         print(f"[E2E] Installation started; waiting {args.install_wait}s for completion...")
         time.sleep(args.install_wait)
@@ -288,17 +286,17 @@ def run_e2e(args: argparse.Namespace) -> int:
         print(f"[E2E] Waiting {args.win_boot_wait}s for real Windows boot (including any post-ntfsresize chkdsk)...")
         time.sleep(args.win_boot_wait)
 
-        # Open MyThesis.txt via Start search (independent of desktop icon order) + Disk Management
-        qmp.click(150, 775)
-        time.sleep(1.0)
+        # Open MyThesis.txt and Disk Management via Win+R Run dialog (immune to Edge/icon layout)
+        qmp.key("meta_l-r")
+        time.sleep(1.5)
         qmp.type_text(r"notepad C:\Users\Anduin\Desktop\MyThesis.txt")
-        time.sleep(1.0)
+        time.sleep(0.5)
         qmp.key("ret")
         time.sleep(3.0)
-        qmp.click(150, 775)
-        time.sleep(1.0)
+        qmp.key("meta_l-r")
+        time.sleep(1.5)
         qmp.type_text("diskmgmt.msc")
-        time.sleep(1.0)
+        time.sleep(0.5)
         qmp.key("ret")
         time.sleep(5.0)
         qmp.screenshot_png(out_dir / "08-real-windows-after-dualboot.png")
