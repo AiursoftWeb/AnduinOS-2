@@ -144,7 +144,7 @@ class InstallationPhases:
         if getattr(scenario, "intel_media", False):
             with self._check(scenario, "live.intel-graphics-fixture"):
                 self._prepare_intel_graphics_fixture(vm, artifacts)
-        if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).alongside_windows:
+        if getattr(getattr(scenario, "storage_mode", StorageMode.AUTOMATIC), "alongside_windows", False):
             with self._check(scenario, "live.windows-ntfs-seed"):
                 self._alongside_windows_sentinel_sha = self._seed_windows_ntfs_disk(
                     vm, artifacts
@@ -721,7 +721,7 @@ done
         if scenario.storage_mode is StorageMode.COEXISTENCE_EXT4_SHRINK:
             _power_off_clean_ext4(vm)
         else:
-            if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).alongside_windows:
+            if getattr(getattr(scenario, "storage_mode", StorageMode.AUTOMATIC), "alongside_windows", False):
                 with self._check(scenario, "alongside.windows-ntfs-preserved"):
                     self._verify_alongside_windows_preserved(
                         vm,
