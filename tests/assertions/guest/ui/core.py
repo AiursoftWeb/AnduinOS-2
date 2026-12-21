@@ -58,6 +58,12 @@ ALIASES = {
     "disk": ("Select Installation Disk", "选择安装磁盘"),
     "strategy": ("Choose Installation Method", "选择安装方式"),
     "advanced_storage": ("Advanced: Manual Partitioning", "高级：手动分区"),
+    "alongside_windows_strategy": ("Install alongside Windows", "与 Windows 共存安装"),
+    "alongside_windows_page": ("Install Alongside Windows", "与 Windows 共存安装"),
+    "alongside_windows_backup": (
+        "I have backed up my data and understand that shrinking an existing Windows partition can cause permanent data loss.",
+        "我已备份数据，并理解缩小现有 Windows 分区可能导致永久性数据丢失。",
+    ),
     "manual_strategy": ("Advanced", "高级"),
     "edit_storage": ("Edit", "编辑"),
     "initialize_gpt": ("Initialize New GPT", "初始化新 GPT"),
