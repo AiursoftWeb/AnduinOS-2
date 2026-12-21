@@ -357,6 +357,12 @@ test \"$value\" = 'nested quotes'
         self.assertIn('ATTR{queue/scheduler}="mq-deadline"', io_sched_script)
         self.assertIn('ATTR{queue/scheduler}="bfq"', io_sched_script)
         self.assertIn("modinfo bfq", io_sched_script)
+        ctrl_script = scripts["hardware.controller-udev-rules"]
+        self.assertIn("steam-devices", ctrl_script)
+        self.assertIn("/usr/lib/udev/rules.d/60-steam-input.rules", ctrl_script)
+        self.assertIn("/usr/lib/udev/rules.d/60-steam-vr.rules", ctrl_script)
+        self.assertIn('udevadm verify "$input_rules" "$vr_rules"', ctrl_script)
+        self.assertIn('OPTIONS+="static_node=uinput"', ctrl_script)
         ptyxis_script = scripts["terminal.ptyxis-initial-size"]
         self.assertIn("runuser -u anduinostest", ptyxis_script)
         self.assertIn("HOME=/home/anduinostest", ptyxis_script)
