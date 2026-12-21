@@ -228,9 +228,20 @@ def run_e2e(args: argparse.Namespace) -> int:
             qmp.click(1066, 686)
             time.sleep(2.5)
 
-        # Click Apply Layout & Install + confirm modal
-        qmp.click(1066, 686)
-        time.sleep(2.5)
+        # Click Apply Layout & Install until the red confirm modal button is visibly on screen at (640, 485)
+        from PIL import Image
+        modal_opened = False
+        modal_shot = out_dir / "03b-confirm-modal.png"
+        for attempt in range(4):
+            qmp.click(1066, 686)
+            time.sleep(2.5)
+            qmp.screenshot_png(modal_shot)
+            r, g, b = Image.open(modal_shot).getpixel((640, 485))[:3]
+            if r > 65 and (r - b) > 15:
+                modal_opened = True
+                break
+        if not modal_opened:
+            raise RuntimeError(f"Confirm modal did not appear after clicking Apply (see {modal_shot})")
         qmp.click(640, 485)
         print(f"[E2E] Installation started; waiting {args.install_wait}s for completion...")
         time.sleep(args.install_wait)
