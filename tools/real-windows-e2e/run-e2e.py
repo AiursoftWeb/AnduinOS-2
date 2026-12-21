@@ -109,6 +109,7 @@ def _hot_install_debs(qmp: QmpClient, share_dir: Path, debs: list[Path]) -> None
         "  sudo pkill -f anduinos-installer || true\n"
         f"  sudo dpkg -i {' '.join(copied)}\n"
         "} > /mnt/hot-upgrade.log 2>&1\n"
+        "gsettings set org.gnome.desktop.notifications show-banners false || true\n"
         "nohup anduinos-installer-beta > /mnt/installer.log 2>&1 &\n"
         "disown\n",
         encoding="utf-8",
@@ -224,7 +225,9 @@ def run_e2e(args: argparse.Namespace) -> int:
             qmp.click(1066, 686)
             time.sleep(2.0)
 
-        # Click Apply Layout & Install + confirm modal
+        # Dismiss any GNOME Software notification toast covering bottom-right, then click Apply Layout & Install
+        qmp.click(1255, 670)
+        time.sleep(0.5)
         qmp.click(1066, 686)
         time.sleep(2.0)
         qmp.click(640, 485)
@@ -285,9 +288,13 @@ def run_e2e(args: argparse.Namespace) -> int:
         print(f"[E2E] Waiting {args.win_boot_wait}s for real Windows boot (including any post-ntfsresize chkdsk)...")
         time.sleep(args.win_boot_wait)
 
-        # Open MyThesis.txt on desktop + Disk Management
-        qmp.double_click(36, 175)
-        time.sleep(2.0)
+        # Open MyThesis.txt via Start search (independent of desktop icon order) + Disk Management
+        qmp.click(150, 775)
+        time.sleep(1.0)
+        qmp.type_text(r"notepad C:\Users\Anduin\Desktop\MyThesis.txt")
+        time.sleep(1.0)
+        qmp.key("ret")
+        time.sleep(3.0)
         qmp.click(150, 775)
         time.sleep(1.0)
         qmp.type_text("diskmgmt.msc")
