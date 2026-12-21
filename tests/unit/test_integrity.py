@@ -357,6 +357,13 @@ test \"$value\" = 'nested quotes'
         self.assertIn('ATTR{queue/scheduler}="mq-deadline"', io_sched_script)
         self.assertIn('ATTR{queue/scheduler}="bfq"', io_sched_script)
         self.assertIn("modinfo bfq", io_sched_script)
+        gdu_script = scripts["hardware.game-devices-udev-rules"]
+        self.assertIn("anduinos-game-devices-udev", gdu_script)
+        self.assertIn("71-uinput-dev-early-creation.rules", gdu_script)
+        self.assertIn("71-nintendo-gdu.rules", gdu_script)
+        self.assertIn("udevadm verify", gdu_script)
+        self.assertIn('OPTIONS+="static_node=uinput"', gdu_script)
+        self.assertIn('ENV{IIO_SENSOR_PROXY_TYPE}=""', gdu_script)
         ptyxis_script = scripts["terminal.ptyxis-initial-size"]
         self.assertIn("runuser -u anduinostest", ptyxis_script)
         self.assertIn("HOME=/home/anduinostest", ptyxis_script)

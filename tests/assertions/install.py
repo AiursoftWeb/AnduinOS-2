@@ -170,6 +170,7 @@ RELEASE_CONTRACT_CHECKS = (
     "desktop.switcheroo-control",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
+    "hardware.game-devices-udev-rules",
     "terminal.ptyxis-initial-size",
     "desktop.mime-defaults",
     "desktop.torrent-client",
@@ -2202,6 +2203,33 @@ for dev in /sys/block/nvme* /sys/block/sd* /sys/block/mmcblk*; do
             ;;
     esac
 done
+"""
+    elif identifier == "hardware.game-devices-udev-rules":
+        script = r"""
+set -euo pipefail
+pkg_status=$(dpkg-query -W -f='${db:Status-Abbrev}' anduinos-game-devices-udev)
+printf 'anduinos-game-devices-udev=%s\n' "$pkg_status"
+printf '%s\n' "$pkg_status" | grep -Eq '^(ii|hi) '
+rules_dir=/usr/lib/udev/rules.d
+for rule in \
+    71-uinput-dev-early-creation.rules \
+    71-sony-gdu.rules \
+    71-nintendo-gdu.rules \
+    71-8bitdo-gdu.rules \
+    71-valve-gdu.rules; do
+    if [ ! -s "$rules_dir/$rule" ]; then
+        printf 'Missing game controller udev rule: %s/%s\n' "$rules_dir" "$rule" >&2
+        exit 1
+    fi
+done
+udevadm verify "$rules_dir"/71-*-gdu.rules "$rules_dir"/71-uinput-dev-early-creation.rules
+grep -Fq 'KERNEL=="uinput"' "$rules_dir/71-uinput-dev-early-creation.rules"
+grep -Fq 'TAG+="uaccess"' "$rules_dir/71-uinput-dev-early-creation.rules"
+grep -Fq 'OPTIONS+="static_node=uinput"' "$rules_dir/71-uinput-dev-early-creation.rules"
+grep -Fq 'ENV{IIO_SENSOR_PROXY_TYPE}=""' "$rules_dir/71-nintendo-gdu.rules"
+if modinfo uinput >/dev/null 2>&1 || [ -e /dev/uinput ]; then
+    test -c /dev/uinput
+fi
 """
     elif identifier == "boot.plymouth-theme-selection":
         script = r"""
