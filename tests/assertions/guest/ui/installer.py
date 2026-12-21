@@ -874,6 +874,10 @@ def install(config: dict[str, object], evidence: Path) -> None:
     filesystem = str(config["filesystem"])
     if str(config.get("storage_mode")) == "manual-small-disk":
         configure_manual_small_disk(config, evidence)
+    elif str(config.get("storage_mode")) == "alongside-windows":
+        from .coexistence import configure_alongside_windows
+
+        configure_alongside_windows(config, evidence)
     elif str(config.get("storage_mode", "")).startswith("coexistence-") or str(config.get("storage_mode")) == "windows-bootnext":
         from .coexistence import configure_coexistence
 

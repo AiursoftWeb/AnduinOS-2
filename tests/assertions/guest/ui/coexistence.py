@@ -486,3 +486,29 @@ def configure_coexistence(config: dict[str, object], evidence: Path) -> bool:
     dump_accessibility(evidence / "occupied-esp-blocked.txt")
     event("coexistence-esp-rejected", next_enabled=False, stage="advanced-storage")
     return False
+
+
+def configure_alongside_windows(config: dict[str, object], evidence: Path) -> bool:
+    """Drive the Install alongside Windows guided shell (safe NTFS shrink path)."""
+    from .installer import (
+        assert_automatic_disk_layout,
+        confirm_unencrypted_installation,
+        wait_page,
+    )
+
+    set_toggle("alongside_windows_strategy", True)
+    click("next")
+    wait_page("alongside_windows_page")
+    find("alongside_windows_backup", timeout=120, require_enabled=True)
+    if enabled(control("next")):
+        raise UiFailure("Next must stay disabled before acknowledging NTFS shrink backup")
+    set_toggle("alongside_windows_backup", True)
+    find("next", timeout=30, require_enabled=True)
+    dump_accessibility(evidence / "alongside-windows-layout.txt")
+    click("next")
+    assert_automatic_disk_layout(config, evidence)
+    click("next")
+    confirm_unencrypted_installation(evidence)
+    wait_page("user")
+    event("alongside-windows-layout")
+    return True

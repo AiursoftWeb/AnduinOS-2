@@ -200,7 +200,7 @@ class WindowsRtcContractTests(unittest.TestCase):
         matrix = TestMatrix.load(Path(__file__).resolve().parents[1] / "cases/install.json")
         for case in matrix.scenarios:
             checks = scenario_check_ids(case)
-            if case.storage_mode.windows_bootnext:
+            if case.storage_mode.windows_bootnext or case.storage_mode.alongside_windows:
                 self.assertNotIn("system.single-os-rtc-utc", checks)
             else:
                 self.assertIn("system.single-os-rtc-utc", checks)
