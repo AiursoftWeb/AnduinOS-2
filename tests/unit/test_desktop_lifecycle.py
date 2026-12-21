@@ -1385,3 +1385,24 @@ class RescueScrollTests(unittest.TestCase):
                 )
             self.assertEqual(b"clean-ms-secure-boot-vars", variables.read_bytes())
             self.assertEqual(0o600, variables.stat().st_mode & 0o777)
+
+        sample_efibootmgr = (
+            "BootCurrent: 0000\n"
+            "BootOrder: 0000\n"
+            "Boot0000* AnduinOS\tHD(2,GPT,1f51bcbe-c542-4c7c-a394-e1d65af4b7ef,0x300,0x40000)/\\EFI\\AnduinOS\\shimx64.efi\n"
+        )
+        source = (ROOT / "business/desktop/rescue.py").read_text(encoding="utf-8")
+        self.assertNotIn("\\\\\\\\EFI\\\\\\\\AnduinOS\\\\\\\\shim", source)
+        self.assertIn(r"| grep -Fqi '\EFI\AnduinOS\shim'", source)
+        matched = subprocess.run(
+            (
+                "bash", "-c",
+                "grep -E '^Boot[0-9A-Fa-f]{4}\\*[[:space:]]+AnduinOS[[:space:]]+' "
+                r"| grep -Fqi '\EFI\AnduinOS\shim'",
+            ),
+            input=sample_efibootmgr,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(0, matched.returncode, matched.stderr)
