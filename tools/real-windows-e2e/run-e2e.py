@@ -220,10 +220,13 @@ def run_e2e(args: argparse.Namespace) -> int:
         qmp.click(550, 430)
         time.sleep(0.4)
         qmp.type_text("TestPass1234")
-        time.sleep(0.8)
+        time.sleep(0.5)
+        qmp.key("tab")
+        time.sleep(1.5)
+        # Account -> Timezone -> Region -> Review
         for _ in range(3):
             qmp.click(1066, 686)
-            time.sleep(2.0)
+            time.sleep(2.5)
 
         # Click Apply Layout & Install + confirm modal
         qmp.click(1066, 686)
