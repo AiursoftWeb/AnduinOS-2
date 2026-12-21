@@ -125,7 +125,7 @@ class RescueChecks:
             "pending=$(mokutil --list-new 2>/dev/null | tr -d ':' | tr '[:lower:]' '[:upper:]')\n"
             f"grep -Fq {shlex.quote(expected_fp)} <<< \"$pending\"\n"
             "efibootmgr --verbose | grep -E '^Boot[0-9A-Fa-f]{4}\\*[[:space:]]+AnduinOS[[:space:]]+' "
-            "| grep -Fqi '\\\\EFI\\\\AnduinOS\\\\shim'\n"
+            r"| grep -Fqi '\EFI\AnduinOS\shim'" + "\n"
             "printf 'mok-pending-verified=true\\nnvram-entry-restored=true\\n'\n"
         )
         (artifacts / "rescue-mok-pending-check.txt").write_text(queued_check.stdout, encoding="utf-8")
@@ -170,7 +170,7 @@ class RescueChecks:
             f"grep -Fq {shlex.quote(expected_fp)} <<< \"$enrolled\"; "
             "test -z \"$(mokutil --list-new 2>/dev/null)\"; "
             "efibootmgr --verbose | grep -E '^Boot[0-9A-Fa-f]{4}\\*[[:space:]]+AnduinOS[[:space:]]+' "
-            "| grep -Fqi '\\\\EFI\\\\AnduinOS\\\\shim'; "
+            r"| grep -Fqi '\EFI\AnduinOS\shim'; "
             "systemctl is-active --quiet graphical.target; "
             "printf 'mok-rescue-recovered=true\\n'",
             timeout=self.options.boot_timeout_seconds,
