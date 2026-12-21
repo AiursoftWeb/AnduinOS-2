@@ -9,11 +9,13 @@ from .desktop import DesktopIntegrationChecks
 from .files import FileIntegrationChecks
 from .journal import JournalChecks
 from .phases import InstallationPhases
+from .alongside_windows import AlongsideWindowsChecks
 from .coexistence import CoexistenceChecks
 from .windows_bootnext import WindowsBootNextChecks
 
 
 class ScenarioRunner(
+    AlongsideWindowsChecks,
     WindowsBootNextChecks,
     CoexistenceChecks,
     AccessChecks,

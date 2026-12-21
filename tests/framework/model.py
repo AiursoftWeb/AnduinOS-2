@@ -58,6 +58,7 @@ class StorageMode(str, Enum):
     COEXISTENCE_SHARED_ESP = "coexistence-shared-esp"
     COEXISTENCE_SEPARATE_ESP = "coexistence-separate-esp"
     COEXISTENCE_EXT4_SHRINK = "coexistence-ext4-shrink"
+    ALONGSIDE_WINDOWS = "alongside-windows"
     WINDOWS_BOOTNEXT = "windows-bootnext"
 
     @property
@@ -67,6 +68,10 @@ class StorageMode(str, Enum):
             StorageMode.COEXISTENCE_SEPARATE_ESP,
             StorageMode.COEXISTENCE_EXT4_SHRINK,
         )
+
+    @property
+    def alongside_windows(self) -> bool:
+        return self is StorageMode.ALONGSIDE_WINDOWS
 
     @property
     def windows_bootnext(self) -> bool:
@@ -341,6 +346,20 @@ def _load_scenario(value: object) -> Scenario:
         raise ConfigurationError(
             f"{identifier}: coexistence requires uefi-nosb, offline, "
             "temporary Live, Btrfs (ext4 for the shrink case), 112 GiB, and normal desktop login"
+        )
+    if storage_mode.alongside_windows and (
+        firmware is not Firmware.UEFI_NO_SECURE_BOOT
+        or network is not Network.OFFLINE
+        or filesystem is not Filesystem.BTRFS
+        or live_mode is not LiveMode.TEMPORARY
+        or disk_gib < 112
+        or encrypted
+        or value["desktop_contracts"]
+        or value["automatic_login"]
+    ):
+        raise ConfigurationError(
+            f"{identifier}: alongside-windows requires uefi-nosb, offline, "
+            "temporary Live, Btrfs, >= 112 GiB unencrypted disk, and normal desktop login"
         )
     if storage_mode.windows_bootnext and (
         firmware is not Firmware.UEFI_SECURE_BOOT

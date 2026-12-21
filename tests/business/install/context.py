@@ -53,6 +53,8 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
     ]
     if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
         checks.insert(0, "windows.oracle-baseline")
+    if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).alongside_windows:
+        checks.insert(checks.index("installer-ui"), "live.windows-ntfs-seed")
     if scenario.network is Network.OFFLINE:
         checks.insert(checks.index("live-boot") + 1, "live.offline-no-notifications")
     if getattr(scenario, "intel_media", False):
@@ -83,7 +85,10 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
     )
     installed_index = checks.index("installed-contracts") + 1
     checks[installed_index:installed_index] = RELEASE_CONTRACT_CHECKS
-    if not getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
+    if not (
+        getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext
+        or getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).alongside_windows
+    ):
         checks.insert(checks.index("installed.system-release"), "system.single-os-rtc-utc")
     # The Wi-Fi lab verifies local connectivity without DNS or Internet access.
     if getattr(scenario, "encrypted", False):
@@ -127,6 +132,10 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
         from .windows_bootnext import windows_bootnext_post_install_check_ids
 
         checks.extend(windows_bootnext_post_install_check_ids())
+    if getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).alongside_windows:
+        from .alongside_windows import alongside_windows_post_install_check_ids
+
+        checks.extend(alongside_windows_post_install_check_ids())
     return tuple(checks)
 
 
