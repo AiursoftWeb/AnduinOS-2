@@ -109,6 +109,7 @@ def _hot_install_debs(qmp: QmpClient, share_dir: Path, debs: list[Path]) -> None
         "  sudo pkill -f anduinos-installer || true\n"
         f"  sudo dpkg -i {' '.join(copied)}\n"
         "} > /mnt/hot-upgrade.log 2>&1\n"
+        "gsettings set org.gnome.desktop.notifications show-banners false || true\n"
         "nohup anduinos-installer-beta > /mnt/installer.log 2>&1 &\n"
         "disown\n",
         encoding="utf-8",
@@ -158,7 +159,8 @@ def run_e2e(args: argparse.Namespace) -> int:
             ["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b", str(golden_disk), str(overlay_qcow2)],
             check=True,
         )
-        shutil.copy2(golden_vars, vars_copy)
+        shutil.copyfile(golden_vars, vars_copy)
+        os.chmod(vars_copy, 0o644)
 
         # Phase 1: Boot AnduinOS Live ISO and install alongside real Windows.
         print(f"[E2E] Phase 1: Booting AnduinOS Live ISO ({iso_path.name})...")
@@ -218,14 +220,28 @@ def run_e2e(args: argparse.Namespace) -> int:
         qmp.click(550, 430)
         time.sleep(0.4)
         qmp.type_text("TestPass1234")
-        time.sleep(0.8)
+        time.sleep(0.5)
+        qmp.key("tab")
+        time.sleep(1.5)
+        # Account -> Timezone -> Region -> Review
         for _ in range(3):
             qmp.click(1066, 686)
-            time.sleep(2.0)
+            time.sleep(2.5)
 
-        # Click Apply Layout & Install + confirm modal
-        qmp.click(1066, 686)
-        time.sleep(2.0)
+        # Click Apply Layout & Install until the red confirm modal button is visibly on screen at (640, 485)
+        from PIL import Image
+        modal_opened = False
+        modal_shot = out_dir / "03b-confirm-modal.png"
+        for attempt in range(4):
+            qmp.click(1066, 686)
+            time.sleep(2.5)
+            qmp.screenshot_png(modal_shot)
+            r, g, b = Image.open(modal_shot).getpixel((640, 485))[:3]
+            if r > 65 and (r - b) > 15:
+                modal_opened = True
+                break
+        if not modal_opened:
+            raise RuntimeError(f"Confirm modal did not appear after clicking Apply (see {modal_shot})")
         qmp.click(640, 485)
         print(f"[E2E] Installation started; waiting {args.install_wait}s for completion...")
         time.sleep(args.install_wait)
@@ -284,13 +300,17 @@ def run_e2e(args: argparse.Namespace) -> int:
         print(f"[E2E] Waiting {args.win_boot_wait}s for real Windows boot (including any post-ntfsresize chkdsk)...")
         time.sleep(args.win_boot_wait)
 
-        # Open MyThesis.txt on desktop + Disk Management
-        qmp.double_click(36, 175)
-        time.sleep(2.0)
-        qmp.click(150, 775)
-        time.sleep(1.0)
+        # Open MyThesis.txt and Disk Management via Win+R Run dialog (immune to Edge/icon layout)
+        qmp.key("meta_l-r")
+        time.sleep(1.5)
+        qmp.type_text(r"notepad C:\Users\Anduin\Desktop\MyThesis.txt")
+        time.sleep(0.5)
+        qmp.key("ret")
+        time.sleep(3.0)
+        qmp.key("meta_l-r")
+        time.sleep(1.5)
         qmp.type_text("diskmgmt.msc")
-        time.sleep(1.0)
+        time.sleep(0.5)
         qmp.key("ret")
         time.sleep(5.0)
         qmp.screenshot_png(out_dir / "08-real-windows-after-dualboot.png")
