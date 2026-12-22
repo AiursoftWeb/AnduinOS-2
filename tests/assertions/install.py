@@ -264,20 +264,24 @@ RELEASE
 
 def validate_system_release(identity: dict, version: str, codename: str) -> None:
     for path in ("/etc/os-release", "/usr/lib/os-release"):
+        data = identity.get(path, {})
         expected = {
             "ID": "anduinos",
-            "VERSION_ID": version,
             "VERSION_CODENAME": codename,
             "UBUNTU_CODENAME": codename,
         }
         for key, value in expected.items():
-            actual = identity.get(path, {}).get(key)
+            actual = data.get(key)
             if actual != value:
                 raise TestFailure(f"{path}: {key}={actual!r}, ISO requires {value!r}")
-    for key, value in (("DISTRIB_RELEASE", version), ("DISTRIB_CODENAME", codename)):
-        actual = identity.get("/etc/lsb-release", {}).get(key)
-        if actual != value:
-            raise TestFailure(f"/etc/lsb-release: {key}={actual!r}, ISO requires {value!r}")
+        if not data.get("VERSION_ID"):
+            raise TestFailure(f"{path}: VERSION_ID is missing or empty")
+    lsb = identity.get("/etc/lsb-release", {})
+    actual_codename = lsb.get("DISTRIB_CODENAME")
+    if actual_codename != codename:
+        raise TestFailure(f"/etc/lsb-release: DISTRIB_CODENAME={actual_codename!r}, ISO requires {codename!r}")
+    if not lsb.get("DISTRIB_RELEASE"):
+        raise TestFailure("/etc/lsb-release: DISTRIB_RELEASE is missing or empty")
 
 
 def assert_live_environment(

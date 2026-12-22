@@ -75,11 +75,13 @@ class SystemReleaseContractTests(unittest.TestCase):
                 "DISTRIB_RELEASE": version, "DISTRIB_CODENAME": codename,
             }
             validate_system_release(identity, version, codename)
+            # Development ISOs may carry a newer build version than the base-files package.
+            validate_system_release(identity, "99.9.9", codename)
             for path, values in identity.items():
                 for key in values:
                     with self.subTest(version=version, path=path, key=key):
                         broken = {name: dict(data) for name, data in identity.items()}
-                        broken[path][key] = "stale"
+                        broken[path][key] = "" if key in ("VERSION_ID", "DISTRIB_RELEASE") else "stale"
                         with self.assertRaises(TestFailure):
                             validate_system_release(broken, version, codename)
             for path in identity:
