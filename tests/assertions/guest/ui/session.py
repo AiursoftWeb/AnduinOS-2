@@ -522,7 +522,7 @@ def exercise_swapcontrol_green(evidence: Path) -> None:
         timeout=90,
     )
     authentication = "not-present"
-    if find_optional("polkit", timeout=10) is not None:
+    if find_optional("polkit", timeout=3) is not None:
         event(
             "secret-focus",
             request="swapcontrol-auth-password",
@@ -539,10 +539,17 @@ def exercise_swapcontrol_green(evidence: Path) -> None:
         authentication = "authenticated"
     event("swapcontrol-authentication", outcome=authentication)
     marker_aliases = {
-        "dashboard": {"Dashboard", "仪表板"},
+        "dashboard": {"Overview", "概览", "Dashboard", "仪表板"},
         "memory-overview": {"Memory Overview", "内存概览"},
-        "swap": {"Swap", "Virtual Memory", "虚拟内存"},
-        "zram": {"Zram", "Compressed Memory Segments", "压缩内存段"},
+        "swap": {"Disk Swap", "磁盘交换", "Swap", "Virtual Memory", "虚拟内存"},
+        "zram": {
+            "Memory Compression",
+            "内存压缩",
+            "ZRAM",
+            "Zram",
+            "Compressed Memory Segments",
+            "压缩内存段",
+        },
     }
     deadline = time.monotonic() + 60
     observed: dict[str, str] = {}
