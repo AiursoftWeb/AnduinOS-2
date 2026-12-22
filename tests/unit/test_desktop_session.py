@@ -641,6 +641,30 @@ class DesktopSessionOracleTests(FeatureOracleCase):
         )
         event = _validate_swapcontrol_events(passing)
         self.assertEqual("dashboard", event["page"])
+        modern_zero_root = self._events(
+            {
+                "event": "swapcontrol-authentication",
+                "outcome": "not-present",
+            },
+            {
+                "event": "swapcontrol-dashboard",
+                "application": "swapcontrol-gtk",
+                "page": "dashboard",
+                "markers": ["dashboard", "memory-overview", "swap", "zram"],
+                "observed_labels": {
+                    "dashboard": "Overview",
+                    "memory-overview": "Memory Overview",
+                    "swap": "Disk Swap",
+                    "zram": "Memory Compression",
+                },
+                "authentication": "not-present",
+                "accessibility_focus": False,
+                "coordinate_space": "window",
+                "bounds": [0, 0, 1280, 720],
+            },
+        )
+        modern_event = _validate_swapcontrol_events(modern_zero_root)
+        self.assertEqual("not-present", modern_event["authentication"])
         with self.assertRaisesRegex(TestFailure, "real dashboard"):
             _validate_swapcontrol_events(
                 passing.replace('"zram"', '"unrelated"', 1)
@@ -654,6 +678,15 @@ class DesktopSessionOracleTests(FeatureOracleCase):
             good.save(good_path)
             assert_swapcontrol_green(good_path, root / "good.json")
 
+            # Glass Card v1.3 layout: 4px emerald spotlight accent + map Cache bar
+            glass_good = Image.new("RGB", (1280, 720), (24, 30, 42))
+            draw = ImageDraw.Draw(glass_good)
+            draw.rectangle((315, 130, 319, 194), fill=(46, 194, 126))
+            draw.rectangle((660, 320, 710, 360), fill=(46, 194, 126))
+            glass_path = root / "glass-good.png"
+            glass_good.save(glass_path)
+            assert_swapcontrol_green(glass_path, root / "glass-good.json")
+
             bad_path = root / "bad.png"
             Image.new("RGB", (200, 120), (90, 90, 90)).save(bad_path)
             with self.assertRaisesRegex(TestFailure, "green dashboard"):
@@ -662,6 +695,9 @@ class DesktopSessionOracleTests(FeatureOracleCase):
         driver = _source_tree(ROOT / "assertions/guest/ui")
         self.assertIn('"swapcontrol-green"', driver)
         self.assertIn("exercise_swapcontrol_green(args.evidence)", driver)
+        self.assertIn('"Overview"', driver)
+        self.assertIn('"Memory Compression"', driver)
+        self.assertIn('"Disk Swap"', driver)
 
     def test_file_integration_oracles_require_content_and_real_applications(self):
         thumbnail = self._events(

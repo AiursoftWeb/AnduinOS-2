@@ -766,7 +766,7 @@ def assert_swapcontrol_green(frame: Path, report: Path) -> None:
     report.write_text(json.dumps(values, indent=2) + "\n", encoding="utf-8")
     green_width = bounds[2] - bounds[0]
     green_height = bounds[3] - bounds[1]
-    if len(green_points) < max(500, width * height // 2000):
+    if len(green_points) < max(250, width * height // 4000):
         raise TestFailure(
             "Swap Control did not paint enough of its green dashboard state: "
             f"{values}"
