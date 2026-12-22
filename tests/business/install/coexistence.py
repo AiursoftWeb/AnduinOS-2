@@ -87,6 +87,11 @@ def chainload_selection_script(a: dict, architecture: Architecture = Architectur
     return f"""
 cfg="$mountpoint/boot/grub/grub.cfg"
 test -x "$mountpoint/etc/grub.d/43_anduinos_linux"
+grep -Fq 'if [ ! -f /usr/lib/python3/dist-packages/anduinos_boot_policy.py ]; then' "$mountpoint/etc/grub.d/43_anduinos_linux"
+test "$(stat -c '%a' "$cfg")" = 600
+grep -Fq '### BEGIN ANDUINOS_BOOT_POLICY ###' "$cfg"
+grep -Fq '# anduinos_policy_multiple_os=true' "$cfg"
+grep -Fq '# anduinos_policy_normal_timeout=10' "$cfg"
 test "$(grep -Fc {shlex.quote("menuentry '" + title + "'")} "$cfg")" = 1
 grep -F {shlex.quote(f'chainloader /EFI/AnduinOS/shim{suffix}.efi')} "$cfg"
 grep -F 'set default="${{next_entry}}"' "$cfg"

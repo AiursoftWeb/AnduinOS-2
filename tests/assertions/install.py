@@ -177,6 +177,7 @@ RELEASE_CONTRACT_CHECKS = (
     "command.why-placeholder",
     "font.selection-contracts",
     "boot.plymouth-theme-selection",
+    "boot.grub-policy",
 )
 
 
@@ -2235,6 +2236,177 @@ plymouth_theme=$(readlink -f /etc/alternatives/default.plymouth)
 printf 'plymouth-theme=%s\n' "$plymouth_theme"
 test "$plymouth_theme" = /usr/share/plymouth/themes/anduinos/anduinos.plymouth
 test -s /usr/share/plymouth/themes/anduinos/watermark.png
+"""
+    elif identifier == "boot.grub-policy":
+        script = r"""
+set -euo pipefail
+dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' anduinos-grub | grep '^ii '
+policy_mod=/usr/lib/python3/dist-packages/anduinos_boot_policy.py
+helper=/usr/libexec/anduinos-control-panel/boot-settings-helper
+polkit=/usr/share/polkit-1/actions/com.anduinos.ControlPanel.policy
+grub_cfg=/boot/grub/grub.cfg
+cp_cfg=/etc/default/grub.d/99-anduinos-control-panel.cfg
+
+test -s "$policy_mod"
+test -x "$helper"
+test -s "$polkit"
+grep -Fq 'id="com.anduinos.ControlPanel.manage-boot-settings"' "$polkit"
+grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/anduinos-control-panel/boot-settings-helper</annotate>' "$polkit"
+
+grep -Eq '^[[:space:]]*ANDUINOS_BOOT_TIMEOUT_POLICY=automatic([[:space:]]|$)' /etc/default/grub
+test ! -e "$cp_cfg"
+
+test -f "$grub_cfg"
+test ! -L "$grub_cfg"
+test "$(stat -c '%a' "$grub_cfg")" = 600
+grub-script-check "$grub_cfg"
+grep -Fq '### BEGIN ANDUINOS_BOOT_POLICY ###' "$grub_cfg"
+grep -Fq '### END ANDUINOS_BOOT_POLICY ###' "$grub_cfg"
+
+for script_name in 11_anduinos_display 42_anduinos_windows 43_anduinos_linux; do
+    script_path="/etc/grub.d/$script_name"
+    if [ -f "$script_path" ] && grep -Eq 'set timeout=' "$script_path"; then
+        grep -Fq 'if [ ! -f /usr/lib/python3/dist-packages/anduinos_boot_policy.py ]; then' "$script_path"
+    fi
+done
+
+cleanup() {
+    if [ -e "$cp_cfg" ]; then
+        rm -f "$cp_cfg"
+        ANDUINOS_OS_PROBER_CACHE_ONLY=1 /usr/sbin/update-grub >/dev/null 2>&1 || true
+    fi
+}
+trap cleanup EXIT
+
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+
+grub_cfg = Path("/boot/grub/grub.cfg")
+cp_cfg = Path("/etc/default/grub.d/99-anduinos-control-panel.cfg")
+helper = "/usr/libexec/anduinos-control-panel/boot-settings-helper"
+
+def run(*argv: str, env: dict[str, str] | None = None) -> str:
+    res = subprocess.run(
+        list(argv),
+        check=False,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        timeout=120,
+    )
+    if res.returncode != 0:
+        raise AssertionError(
+            f"Command {argv!r} failed ({res.returncode}):\n"
+            f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+        )
+    return res.stdout
+
+def inspect() -> dict:
+    return json.loads(
+        run("python3", "-m", "anduinos_boot_policy", "inspect", "--no-logind")
+    )
+
+def check_grub_cfg_mode() -> None:
+    st = os.lstat(grub_cfg)
+    assert stat.S_ISREG(st.st_mode), f"{grub_cfg} is not a regular file"
+    mode = stat.S_IMODE(st.st_mode)
+    assert mode == 0o600, f"{grub_cfg} mode is {oct(mode)}, expected 0o600"
+
+fs_set = set(run("/usr/sbin/grub-probe", "--target=fs", "/boot/grub").split())
+abs_set = set(run("/usr/sbin/grub-probe", "--target=abstraction", "/boot/grub").split())
+readonly_storage = bool(
+    (fs_set & {"btrfs", "cpiofs", "newc", "odc", "romfs", "squash4", "tarfs", "zfs"})
+    or (abs_set & {"cryptodisk", "diskfilter", "lvm"})
+)
+has_foreign_installer_script = any(
+    (Path("/etc/grub.d") / name).is_file()
+    and "menuentry " in (Path("/etc/grub.d") / name).read_text(encoding="utf-8", errors="replace")
+    for name in ("42_anduinos_windows", "43_anduinos_linux")
+)
+
+initial = inspect()
+assert initial["grub_cfg_status"] == "synced", initial
+assert initial["requested"]["mode"] == "automatic", initial
+assert initial["external_timeout_sections"] == [], initial
+
+caps = initial["capabilities"]
+eff = initial["effective"]
+assert eff["externally_managed"] is False, initial
+assert eff["legacy_pending_confirmation"] is False, initial
+assert eff["failure_timeout"] == 30, initial
+
+cfg_text = grub_cfg.read_text(encoding="utf-8", errors="replace")
+if readonly_storage:
+    assert caps["persistent_environment"] == "unavailable", (fs_set, abs_set, caps)
+    assert caps["boot_failure_detection"] == "unavailable", (fs_set, abs_set, caps)
+    assert initial["boot_state"] == "unknown", initial
+    assert "save_env recordfail" not in cfg_text, (
+        "Read-only /boot/grub must not emit save_env recordfail"
+    )
+else:
+    assert caps["persistent_environment"] == "available", (fs_set, abs_set, caps)
+    assert caps["boot_failure_detection"] == "available", (fs_set, abs_set, caps)
+    assert initial["boot_state"] == "healthy", initial
+
+if has_foreign_installer_script:
+    assert eff["multiple_operating_systems"] is True, initial
+expected_multi = eff["multiple_operating_systems"]
+expected_auto_timeout = 10 if expected_multi else 3
+expected_auto_visibility = "visible" if (expected_multi or readonly_storage) else "hidden"
+assert eff["normal_timeout"] == expected_auto_timeout, initial
+assert eff["predicted_timeout"] == expected_auto_timeout, initial
+assert eff["menu_visibility"] == expected_auto_visibility, initial
+
+listed = json.loads(run(helper, "list-systems"))
+assert listed["inspection"]["policy_engine_installed"] is True, listed
+assert listed["inspection"]["grub_cfg_status"] == "synced", listed
+assert len(listed["entries"]) >= 1, listed
+
+run(helper, "set-settings", "0", "automatic")
+check_grub_cfg_mode()
+run("grub-script-check", str(grub_cfg))
+cp_text = cp_cfg.read_text(encoding="utf-8")
+assert "ANDUINOS_BOOT_TIMEOUT_POLICY=explicit\n" in cp_text, cp_text
+assert "GRUB_TIMEOUT=0\n" in cp_text, cp_text
+assert "GRUB_RECORDFAIL_TIMEOUT=0" not in cp_text, cp_text
+
+explicit = inspect()
+assert explicit["grub_cfg_status"] == "synced", explicit
+assert explicit["requested"]["mode"] == "explicit", explicit
+assert explicit["effective"]["multiple_operating_systems"] is expected_multi, explicit
+assert explicit["effective"]["normal_timeout"] == 0, explicit
+assert explicit["effective"]["normal_style"] == "menu", explicit
+assert explicit["effective"]["predicted_timeout"] == 0, explicit
+assert explicit["effective"]["menu_visibility"] == "hidden", explicit
+assert explicit["effective"]["failure_timeout"] == 30, explicit
+assert explicit["effective"]["externally_managed"] is False, explicit
+
+cp_cfg.unlink()
+cache_env = {**os.environ, "ANDUINOS_OS_PROBER_CACHE_ONLY": "1"}
+run("/usr/sbin/update-grub", env=cache_env)
+check_grub_cfg_mode()
+run("grub-script-check", str(grub_cfg))
+
+restored = inspect()
+assert restored["grub_cfg_status"] == "synced", restored
+assert restored["requested"]["mode"] == "automatic", restored
+assert restored["effective"]["multiple_operating_systems"] is expected_multi, restored
+assert restored["effective"]["normal_timeout"] == expected_auto_timeout, restored
+assert restored["effective"]["predicted_timeout"] == expected_auto_timeout, restored
+assert restored["effective"]["menu_visibility"] == expected_auto_visibility, restored
+assert restored["effective"]["failure_timeout"] == 30, restored
+
+print(
+    f"boot-policy=ok fs={sorted(fs_set)} abs={sorted(abs_set)} "
+    f"multi_os={expected_multi} auto={expected_auto_timeout}s/{expected_auto_visibility} "
+    f"explicit_0s=0s/menu(hidden) mode=600"
+)
+PY
 """
     else:
         raise ValueError(f"Unknown release contract: {identifier}")

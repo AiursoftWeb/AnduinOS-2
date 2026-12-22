@@ -241,6 +241,8 @@ test \"$value\" = 'nested quotes'
         self.assertIn("Noto Sans CJK SC", script)
         self.assertIn("Twemoji", script)
         self.assertIn("/etc/alternatives/default.plymouth", script)
+        self.assertIn("anduinos_boot_policy", script)
+        self.assertIn("boot-settings-helper", script)
 
     def test_release_contracts_have_independent_scripts_and_evidence(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -390,6 +392,14 @@ test \"$value\" = 'nested quotes'
             "/etc/alternatives/default.plymouth",
             scripts["boot.plymouth-theme-selection"],
         )
+        grub_policy_script = scripts["boot.grub-policy"]
+        self.assertIn("ANDUINOS_BOOT_TIMEOUT_POLICY=automatic", grub_policy_script)
+        self.assertIn("anduinos_boot_policy", grub_policy_script)
+        self.assertIn("boot-settings-helper", grub_policy_script)
+        self.assertIn("set-settings", grub_policy_script)
+        self.assertIn("ANDUINOS_OS_PROBER_CACHE_ONLY", grub_policy_script)
+        self.assertIn("save_env recordfail", grub_policy_script)
+        self.assertIn("0o600", grub_policy_script)
         contracts_source = (ROOT / "business/install/contracts.py").read_text(
             encoding="utf-8"
         )
