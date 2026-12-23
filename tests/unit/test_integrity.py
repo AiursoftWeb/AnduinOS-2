@@ -221,6 +221,7 @@ test \"$value\" = 'nested quotes'
         self.assertIn("60-anduinos-io-scheduler.rules", script)
         self.assertIn("net.hadess.SwitcherooControl", script)
         self.assertIn("switcherooctl list", script)
+        self.assertIn("gaming-helper", script)
         self.assertIn("20-anduinos-btrfs-nocow.conf", script)
         self.assertIn("subvol=/@libvirt", script)
         self.assertIn("get_ptyxis_setting range", script)
@@ -340,6 +341,13 @@ test \"$value\" = 'nested quotes'
         self.assertIn("net.hadess.SwitcherooControl", switcheroo_script)
         self.assertIn("HasDualGpu", switcheroo_script)
         self.assertIn("switcherooctl list", switcheroo_script)
+        gaming_script = scripts["desktop.control-panel-gaming"]
+        self.assertIn("/usr/libexec/anduinos-control-panel/gaming-helper", gaming_script)
+        self.assertIn("com.anduinos.ControlPanel.manage-gaming", gaming_script)
+        self.assertIn("inspect_gaming", gaming_script)
+        self.assertIn('"$helper" set-split-lock off', gaming_script)
+        self.assertIn('"$helper" set-split-lock on', gaming_script)
+        self.assertIn("/etc/sysctl.d/80-anduinos-gaming.conf", gaming_script)
         nocow_script = scripts["storage.btrfs-nocow-policy"]
         self.assertIn(
             "/usr/lib/tmpfiles.d/20-anduinos-btrfs-nocow.conf",
