@@ -932,7 +932,7 @@ def install(config: dict[str, object], evidence: Path) -> None:
     confirmation_dialog = (
         "manual_layout_confirmation"
         if str(config.get("storage_mode")) in ("manual-small-disk", "windows-bootnext")
-        or str(config.get("storage_mode", "")).startswith("coexistence-")
+        or str(config.get("storage_mode", "")).startswith(("coexistence-", "alongside-"))
         else "erase_disk_confirmation"
     )
     if confirmation_dialog == "manual_layout_confirmation":
