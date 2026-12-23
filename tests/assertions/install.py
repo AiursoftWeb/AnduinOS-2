@@ -171,6 +171,7 @@ RELEASE_CONTRACT_CHECKS = (
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
     "hardware.controller-udev-rules",
+    "security.fingerprint-pam-policy",
     "terminal.ptyxis-initial-size",
     "desktop.mime-defaults",
     "desktop.torrent-client",
@@ -2232,6 +2233,74 @@ grep -Fq '0ce6' "$input_rules"
 if modinfo uinput >/dev/null 2>&1 || [ -e /dev/uinput ]; then
     test -c /dev/uinput
 fi
+"""
+    elif identifier == "security.fingerprint-pam-policy":
+        script = r"""
+set -euo pipefail
+for pkg in anduinos-fingerprint-policy fprintd libpam-fprintd; do
+    pkg_status=$(dpkg-query -W -f='${db:Status-Abbrev}' "$pkg")
+    printf '%s=%s\n' "$pkg" "$pkg_status"
+    printf '%s\n' "$pkg_status" | grep -Eq '^(ii|hi) '
+done
+test -x /usr/libexec/anduinos-fingerprint-policy/pam-sync
+python3 - <<'PY'
+from pathlib import Path
+
+start_marker = "# Managed by anduinos-fingerprint-policy"
+end_marker = "# End managed by anduinos-fingerprint-policy"
+expected_tokens = (
+    "module_unknown=ignore",
+    "success=done",
+    "pam_fprintd.so",
+    "max-tries=2",
+    "timeout=10",
+)
+
+for name in ("polkit-1", "sudo", "sudo-i"):
+    path = Path("/etc/pam.d") / name
+    assert path.is_file(), f"Missing PAM file: {path}"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert start_marker in lines, f"Missing start marker in {path}"
+    assert end_marker in lines, f"Missing end marker in {path}"
+    fp_idx = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if not line.lstrip().startswith("#") and "pam_fprintd.so" in line
+        ),
+        None,
+    )
+    assert fp_idx is not None, f"Missing active pam_fprintd.so line in {path}"
+    for token in expected_tokens:
+        assert token in lines[fp_idx], f"Missing {token!r} in {path}: {lines[fp_idx]!r}"
+    common_idx = next(
+        (
+            i
+            for i, line in enumerate(lines)
+            if not line.lstrip().startswith("#")
+            and "@include" in line
+            and "common-auth" in line
+        ),
+        None,
+    )
+    assert common_idx is not None, f"Missing @include common-auth in {path}"
+    assert fp_idx < common_idx, f"pam_fprintd must precede @include common-auth in {path}"
+    print(f"pam-managed={name} fp_line={fp_idx + 1} common_auth_line={common_idx + 1}")
+
+for untouched in ("common-auth", "gdm-password", "sshd"):
+    path = Path("/etc/pam.d") / untouched
+    if not path.is_file():
+        continue
+    active = [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert not any("pam_fprintd.so" in line for line in active), (
+        f"Unexpected active pam_fprintd.so in {path}"
+    )
+    print(f"pam-untouched={untouched}")
+PY
 """
     elif identifier == "boot.plymouth-theme-selection":
         script = r"""

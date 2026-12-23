@@ -219,6 +219,7 @@ test \"$value\" = 'nested quotes'
         self.assertIn("/usr/lib/iw-set-regdomain", script)
         self.assertIn("85-iw-regulatory.rules", script)
         self.assertIn("60-anduinos-io-scheduler.rules", script)
+        self.assertIn("anduinos-fingerprint-policy", script)
         self.assertIn("net.hadess.SwitcherooControl", script)
         self.assertIn("switcherooctl list", script)
         self.assertIn("20-anduinos-btrfs-nocow.conf", script)
@@ -365,6 +366,15 @@ test \"$value\" = 'nested quotes'
         self.assertIn("/usr/lib/udev/rules.d/60-steam-vr.rules", ctrl_script)
         self.assertIn('udevadm verify "$input_rules" "$vr_rules"', ctrl_script)
         self.assertIn('OPTIONS+="static_node=uinput"', ctrl_script)
+        fp_script = scripts["security.fingerprint-pam-policy"]
+        self.assertIn("anduinos-fingerprint-policy", fp_script)
+        self.assertIn("/usr/libexec/anduinos-fingerprint-policy/pam-sync", fp_script)
+        self.assertIn("# Managed by anduinos-fingerprint-policy", fp_script)
+        self.assertIn("max-tries=2", fp_script)
+        self.assertIn("timeout=10", fp_script)
+        self.assertIn("module_unknown=ignore", fp_script)
+        self.assertIn('"polkit-1", "sudo", "sudo-i"', fp_script)
+        self.assertIn('"common-auth", "gdm-password", "sshd"', fp_script)
         ptyxis_script = scripts["terminal.ptyxis-initial-size"]
         self.assertIn("runuser -u anduinostest", ptyxis_script)
         self.assertIn("HOME=/home/anduinostest", ptyxis_script)
