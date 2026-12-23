@@ -2242,20 +2242,41 @@ polkit=/usr/share/polkit-1/actions/com.anduinos.ControlPanel.policy
 test -x "$helper"
 grep -Fq 'id="com.anduinos.ControlPanel.manage-gaming"' "$polkit"
 grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/anduinos-control-panel/gaming-helper</annotate>' "$polkit"
-python3 - <<'PY'
+codename=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")
+expect_gamemode=1
+if [ "$codename" = resolute ] || [ "$codename" = noble ]; then
+    expect_gamemode=0
+fi
+EXPECT_GAMEMODE="$expect_gamemode" python3 - <<'PY'
+import grp, os, pwd
 from anduinos_control_panel.gaming import inspect_gaming
 from anduinos_control_panel.topics import get_topic
 topic = get_topic("compatibility.gaming")
 assert topic is not None and topic.handler == "gaming", topic
 state = inspect_gaming()
+expect_gamemode = os.environ["EXPECT_GAMEMODE"] == "1"
 assert state.controller_rules_installed is True, state
-assert state.gamemode_installed is False, state
+assert state.gamemode_installed is expect_gamemode, (expect_gamemode, state)
 assert state.split_lock_override_disabled is False, state
+if expect_gamemode:
+    gm_group = grp.getgrnam("gamemode")
+    desktop_users = [
+        p.pw_name for p in pwd.getpwall()
+        if 1000 <= p.pw_uid < 65534 and p.pw_name != "nobody"
+    ]
+    assert desktop_users, "No regular desktop user found"
+    for user in desktop_users:
+        assert user in gm_group.gr_mem, (user, gm_group.gr_mem)
 print(
-    f"gaming-contract=ok arch={state.arch} ntsync={state.ntsync_available} "
+    f"gaming-contract=ok codename={os.environ.get('EXPECT_GAMEMODE')} "
+    f"arch={state.arch} gamemode={state.gamemode_installed} ntsync={state.ntsync_available} "
     f"split_lock_supported={state.split_lock_supported} readiness_issue={state.readiness_issue}"
 )
 PY
+if [ "$expect_gamemode" = 1 ]; then
+    test -z "$(dpkg --print-foreign-architectures || true)"
+    ! dpkg-query -W -f='${Package}:${Architecture}\n' '*:i386' 2>/dev/null | grep -q ':i386$'
+fi
 if [ -f /proc/sys/kernel/split_lock_mitigate ]; then
     dropin=/etc/sysctl.d/80-anduinos-gaming.conf
     test ! -e "$dropin"
