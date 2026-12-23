@@ -168,6 +168,7 @@ RELEASE_CONTRACT_CHECKS = (
     "system.journald-disk-limit",
     "network.wifi-regdomain",
     "desktop.switcheroo-control",
+    "desktop.control-panel-gaming",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
     "hardware.controller-udev-rules",
@@ -2231,6 +2232,41 @@ grep -Fq '057e' "$input_rules"
 grep -Fq '0ce6' "$input_rules"
 if modinfo uinput >/dev/null 2>&1 || [ -e /dev/uinput ]; then
     test -c /dev/uinput
+fi
+"""
+    elif identifier == "desktop.control-panel-gaming":
+        script = r"""
+set -euo pipefail
+helper=/usr/libexec/anduinos-control-panel/gaming-helper
+polkit=/usr/share/polkit-1/actions/com.anduinos.ControlPanel.policy
+test -x "$helper"
+grep -Fq 'id="com.anduinos.ControlPanel.manage-gaming"' "$polkit"
+grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/anduinos-control-panel/gaming-helper</annotate>' "$polkit"
+python3 - <<'PY'
+from anduinos_control_panel.gaming import inspect_gaming
+from anduinos_control_panel.topics import get_topic
+topic = get_topic("compatibility.gaming")
+assert topic is not None and topic.handler == "gaming", topic
+state = inspect_gaming()
+assert state.controller_rules_installed is True, state
+assert state.gamemode_installed is False, state
+assert state.split_lock_override_disabled is False, state
+print(
+    f"gaming-contract=ok arch={state.arch} ntsync={state.ntsync_available} "
+    f"split_lock_supported={state.split_lock_supported} readiness_issue={state.readiness_issue}"
+)
+PY
+if [ -f /proc/sys/kernel/split_lock_mitigate ]; then
+    dropin=/etc/sysctl.d/80-anduinos-gaming.conf
+    test ! -e "$dropin"
+    "$helper" set-split-lock off
+    test -s "$dropin"
+    test "$(stat -c '%a' "$dropin")" = 644
+    test "$(sysctl -n kernel.split_lock_mitigate)" = 0
+    "$helper" set-split-lock on
+    test ! -e "$dropin"
+    test "$(sysctl -n kernel.split_lock_mitigate)" = 1
+    printf 'split-lock-roundtrip=ok\n'
 fi
 """
     elif identifier == "boot.plymouth-theme-selection":
