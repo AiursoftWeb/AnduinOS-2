@@ -1247,13 +1247,24 @@ def request_dialog_focused_activation(
     """Keyboard-activate a button proven to belong to the named modal dialog."""
 
     deadline = time.monotonic() + timeout
-    for index in range(80):
+    target = None
+    while time.monotonic() < deadline:
         try:
             target = dialog_control(dialog_key, key)
+            break
         except UiFailure:
             # Adw.MessageDialog is added on the next GTK main-loop turn after
             # the summary button action completes.  Wait for that exact modal
             # instead of falling back to the same-named background control.
+            time.sleep(0.25)
+    if target is None:
+        raise UiFailure(
+            f"Dialog {dialog_key!r} button {key!r} did not appear within {timeout}s"
+        )
+    for index in range(80):
+        try:
+            target = dialog_control(dialog_key, key)
+        except UiFailure:
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.25)
@@ -1262,6 +1273,16 @@ def request_dialog_focused_activation(
             has_state(item, Atspi.StateType.FOCUSED)
             for item in walk(target, maximum=100)
         )
+        if not focused and index == 0:
+            try:
+                target.grab_focus()
+                time.sleep(0.2)
+                focused = has_state(target, Atspi.StateType.FOCUSED) or any(
+                    has_state(item, Atspi.StateType.FOCUSED)
+                    for item in walk(target, maximum=100)
+                )
+            except Exception:
+                pass
         requested_key = "ret" if focused else "tab"
         event(
             "qmp-key",
