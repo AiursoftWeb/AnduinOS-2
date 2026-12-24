@@ -160,6 +160,7 @@ _FORBIDDEN_IMAGE_PACKAGE_ERE = "^(" + "|".join(
 
 RELEASE_CONTRACT_CHECKS = (
     "packages.installed-junk-absent",
+    "apt.unattended-upgrades-policy",
     "system.inotify-max-user-instances",
     "system.sysctl-tweaks-priority",
     "system.user-shutdown-timeout",
@@ -170,6 +171,7 @@ RELEASE_CONTRACT_CHECKS = (
     "desktop.switcheroo-control",
     "desktop.control-panel-gaming",
     "desktop.driver-center-nvidia",
+    "desktop.swapcontrol-memory-protection",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
     "hardware.controller-udev-rules",
@@ -2557,6 +2559,123 @@ for msgid in (
     assert translated and translated != msgid, (msgid, translated)
 
 print(f"driver-center-diagnostics-contract=ok live_devices={{len(graphics.devices)}}")
+PY
+"""
+    elif identifier == "apt.unattended-upgrades-policy":
+        script = r"""
+set -euo pipefail
+policy=/etc/apt/apt.conf.d/52anduinos-unattended-upgrades
+sources=/etc/apt/sources.list.d/anduinos.sources
+test -s "$policy"
+test -s "$sources"
+test -x /usr/bin/unattended-upgrade
+
+python3 - <<'PY'
+from pathlib import Path
+import re
+import runpy
+from types import SimpleNamespace
+from urllib.parse import urlparse
+import apt_pkg
+
+os_release = Path("/etc/os-release").read_text(encoding="utf-8")
+codename = None
+for key in ("UBUNTU_CODENAME", "VERSION_CODENAME"):
+    m = re.search(rf"^{key}=['\"]?([^'\"\n]+)['\"]?$", os_release, re.M)
+    if m:
+        codename = m.group(1).strip()
+        break
+assert codename, "Missing codename in /etc/os-release"
+
+sources_text = Path("/etc/apt/sources.list.d/anduinos.sources").read_text(encoding="utf-8")
+uri_match = re.search(r"^URIs:\s*(\S+)", sources_text, re.M)
+assert uri_match, "Missing URIs in /etc/apt/sources.list.d/anduinos.sources"
+apkg_host = urlparse(uri_match.group(1)).hostname
+assert apkg_host, f"Could not parse host from {uri_match.group(1)}"
+
+apt_pkg.config.clear("Unattended-Upgrade")
+apt_pkg.read_config_file(apt_pkg.config, "/etc/apt/apt.conf.d/52anduinos-unattended-upgrades")
+mod = runpy.run_path("/usr/bin/unattended-upgrade", run_name="policy_contract")
+ns = mod["substitute"].__globals__
+ns["DISTRO_ID"] = "AnduinOS"
+ns["DISTRO_CODENAME"] = codename
+rules = mod["get_allowed_origins"]()
+assert len(rules) == 6, f"Expected 6 unattended-upgrades rules, got {len(rules)}: {rules}"
+
+def allowed(origin, suite, site=apkg_host):
+    rec = SimpleNamespace(
+        origin=origin,
+        archive=suite,
+        site=site,
+        label=origin,
+        component="main",
+        codename=suite,
+    )
+    return mod["is_allowed_origin"](rec, rules)
+
+assert allowed("Ubuntu", codename, "archive.ubuntu.com")
+assert allowed("Ubuntu", codename + "-security", "security.ubuntu.com")
+assert allowed("Ubuntu", codename + "-updates", "archive.ubuntu.com")
+assert allowed("Ubuntu", codename + "-updates", "mirrors.ustc.edu.cn")
+assert allowed("Ubuntu", codename + "-backports", "archive.ubuntu.com")
+assert not allowed("Ubuntu", codename + "-proposed", "archive.ubuntu.com")
+for suffix in ("-addon", "-webapps"):
+    suite = codename + suffix
+    assert allowed("Aiursoft Apkg", suite, apkg_host)
+    assert not allowed("Aiursoft Apkg", suite, "third-party.example")
+    assert not allowed("Unrelated vendor", suite, apkg_host)
+
+print(f"unattended-upgrades-policy=ok codename={codename} host={apkg_host} rules={len(rules)}")
+PY
+"""
+    elif identifier == "desktop.swapcontrol-memory-protection":
+        script = r"""
+set -euo pipefail
+for pkg in anduinos-swapcontrol-gtk anduinos-uresourced systemd-oomd; do
+    dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$pkg" | grep -Eq '^(ii|hi) '
+done
+
+helper=/usr/lib/anduinos-swapcontrol/helper
+polkit=/usr/share/polkit-1/actions/com.anduinos.swapcontrol.policy
+uresourced_helper=/usr/lib/anduinos-uresourced/helper
+test -x "$helper"
+test -s "$polkit"
+test -x "$uresourced_helper"
+
+grep -Fq 'id="com.anduinos.swapcontrol.manage-memory"' "$polkit"
+grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/lib/anduinos-swapcontrol/helper</annotate>' "$polkit"
+grep -Fq 'install-memory-protection)' "$helper"
+grep -Fq '/usr/bin/apt-get update' "$helper"
+grep -Fq '/usr/bin/apt-get install -y anduinos-uresourced' "$helper"
+
+set +e
+"$helper" install-memory-protection extra-unexpected-arg >/dev/null 2>&1
+extra_rc=$?
+set -e
+test "$extra_rc" -eq 2
+
+systemctl is-active --quiet uresourced.service
+
+python3 - <<'PY'
+import gettext
+import json
+import subprocess
+
+raw = subprocess.check_output(["/usr/lib/anduinos-uresourced/helper", "status"], text=True)
+data = json.loads(raw)
+assert data["values"]["enabled"] is True, data
+assert data["system_active"] is True, data
+
+zh_t = gettext.translation("swapcontrol-gtk", "/usr/share/locale", languages=["zh_CN"])
+for msgid in (
+    "Install Memory Protection",
+    "Memory Protection is not installed",
+    "Installing Memory Protection…",
+):
+    translated = zh_t.gettext(msgid)
+    assert translated and translated != msgid, (msgid, translated)
+
+print("swapcontrol-memory-protection-contract=ok")
 PY
 """
     elif identifier == "boot.plymouth-theme-selection":
