@@ -205,6 +205,8 @@ test \"$value\" = 'nested quotes'
             script = "\n".join(console.scripts)
         self.assertEqual(len(RELEASE_CONTRACT_CHECKS), len(console.scripts))
         self.assertIn("fs.inotify.max_user_instances", script)
+        self.assertIn("52anduinos-unattended-upgrades", script)
+        self.assertIn("install-memory-protection", script)
         self.assertIn("fs.inotify.max_user_watches", script)
         self.assertIn("fs.inotify.max_queued_events", script)
         self.assertIn("/etc/sysctl.d/60-anduinos-tweaks.conf", script)
@@ -360,6 +362,19 @@ test \"$value\" = 'nested quotes'
         self.assertIn("enrich_graphics_diagnostics", nvidia_script)
         self.assertIn("secure-boot-blocked", nvidia_script)
         self.assertIn("Switch to Open Source", nvidia_script)
+        unattended_script = scripts["apt.unattended-upgrades-policy"]
+        self.assertIn("/etc/apt/apt.conf.d/52anduinos-unattended-upgrades", unattended_script)
+        self.assertIn("-updates", unattended_script)
+        self.assertIn("-backports", unattended_script)
+        self.assertIn("-proposed", unattended_script)
+        self.assertIn("mirrors.ustc.edu.cn", unattended_script)
+        swapcontrol_script = scripts["desktop.swapcontrol-memory-protection"]
+        self.assertIn("anduinos-swapcontrol-gtk", swapcontrol_script)
+        self.assertIn("anduinos-uresourced", swapcontrol_script)
+        self.assertIn("systemd-oomd", swapcontrol_script)
+        self.assertIn("/usr/lib/anduinos-swapcontrol/helper", swapcontrol_script)
+        self.assertIn("install-memory-protection", swapcontrol_script)
+        self.assertIn("Install Memory Protection", swapcontrol_script)
         nocow_script = scripts["storage.btrfs-nocow-policy"]
         self.assertIn(
             "/usr/lib/tmpfiles.d/20-anduinos-btrfs-nocow.conf",
