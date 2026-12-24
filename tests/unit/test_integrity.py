@@ -424,6 +424,11 @@ test \"$value\" = 'nested quotes'
             encoding="utf-8"
         )
         self.assertIn(
+            "gsettings get org.gnome.desktop.peripherals.touchpad click-method",
+            contracts_source,
+        )
+        self.assertIn("test \"$touchpad_click\" = \"'areas'\"", contracts_source)
+        self.assertIn(
             "systemctl --user show -p DefaultTimeoutStopUSec --value",
             contracts_source,
         )

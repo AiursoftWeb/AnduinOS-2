@@ -151,16 +151,18 @@ class InstallationContracts:
         artifacts: Path,
     ) -> None:
         assert vm.serial is not None
-        self.status(scenario.id, "Checking the active GNOME cursor contract")
+        self.status(scenario.id, "Checking the active GNOME desktop contracts")
         script = r"""
 set -euo pipefail
 theme=$(gsettings get org.gnome.desktop.interface cursor-theme)
 size=$(gsettings get org.gnome.desktop.interface cursor-size)
+touchpad_click=$(gsettings get org.gnome.desktop.peripherals.touchpad click-method)
 user_timeout_stop=$(systemctl --user show -p DefaultTimeoutStopUSec --value)
-printf 'cursor-theme=%s\ncursor-size=%s\nuser-timeout-stop=%s\n' \
-    "$theme" "$size" "$user_timeout_stop"
+printf 'cursor-theme=%s\ncursor-size=%s\ntouchpad-click-method=%s\nuser-timeout-stop=%s\n' \
+    "$theme" "$size" "$touchpad_click" "$user_timeout_stop"
 test "$theme" = "'Fluent-dark-cursors'"
 test "$size" = 32
+test "$touchpad_click" = "'areas'"
 test "$user_timeout_stop" = 10s
 test -d /usr/share/icons/Fluent-dark-cursors/cursors
 test -e /usr/share/icons/Fluent-dark-cursors/cursors/left_ptr
