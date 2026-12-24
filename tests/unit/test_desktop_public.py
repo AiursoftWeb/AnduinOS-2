@@ -308,6 +308,42 @@ class PublicDesktopOracleTests(FeatureOracleCase):
                 "anduinostest",
             )
 
+        templated_en = (
+            events.replace("Installing CPU-Z?", "Looking for CPU-Z / GPU-Z / HWiNFO?")
+            .replace(
+                "CPU-X is a native Linux application that perfectly mirrors "
+                "CPU-Z in functionality and interface, without the need for "
+                "Windows sandboxing.",
+                "Windows utilities like CPU-Z / GPU-Z / HWiNFO need direct "
+                "hardware or native filesystem access that a compatibility "
+                "sandbox cannot provide. We recommend using Mission Center "
+                "on AnduinOS.",
+            )
+            .replace("Get CPU-X", "Get Mission Center")
+        )
+        self.assertEqual(
+            4096,
+            _validate_cpu_z_events(templated_en, "anduinostest")["cache_size"],
+        )
+
+        templated_zh = (
+            events.replace("Installing CPU-Z?", "正在寻找 CPU-Z / GPU-Z / HWiNFO？")
+            .replace(
+                "CPU-X is a native Linux application that perfectly mirrors "
+                "CPU-Z in functionality and interface, without the need for "
+                "Windows sandboxing.",
+                "像 CPU-Z / GPU-Z / HWiNFO 这类 Windows 工具需要直接访问硬件或"
+                "原生文件系统，兼容沙盒无法提供。建议在 AnduinOS 上使用 Mission Center。",
+            )
+            .replace("Get CPU-X", "获取 Mission Center")
+            .replace('"Cancel"', '"取消"')
+            .replace('"Force Run Anyway"', '"仍要强制运行"')
+        )
+        self.assertEqual(
+            4096,
+            _validate_cpu_z_events(templated_zh, "anduinostest")["cache_size"],
+        )
+
     def test_public_spotify_catalog_probe_and_classification_fail_closed(self):
         passing = "\n".join(
             (
