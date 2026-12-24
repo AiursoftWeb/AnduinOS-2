@@ -2593,16 +2593,18 @@ assert uri_match, "Missing URIs in /etc/apt/sources.list.d/anduinos.sources"
 apkg_host = urlparse(uri_match.group(1)).hostname
 assert apkg_host, f"Could not parse host from {uri_match.group(1)}"
 
-apt_pkg.config.clear("Unattended-Upgrade")
-apt_pkg.read_config_file(apt_pkg.config, "/etc/apt/apt.conf.d/52anduinos-unattended-upgrades")
 mod = runpy.run_path("/usr/bin/unattended-upgrade", run_name="policy_contract")
 ns = mod["substitute"].__globals__
 ns["DISTRO_ID"] = "AnduinOS"
 ns["DISTRO_CODENAME"] = codename
+system_rules = mod["get_allowed_origins"]()
+
+apt_pkg.config.clear("Unattended-Upgrade")
+apt_pkg.read_config_file(apt_pkg.config, "/etc/apt/apt.conf.d/52anduinos-unattended-upgrades")
 rules = mod["get_allowed_origins"]()
 assert len(rules) == 6, f"Expected 6 unattended-upgrades rules, got {len(rules)}: {rules}"
 
-def allowed(origin, suite, site=apkg_host):
+def allowed(origin, suite, site=apkg_host, active_rules=None):
     rec = SimpleNamespace(
         origin=origin,
         archive=suite,
@@ -2611,21 +2613,25 @@ def allowed(origin, suite, site=apkg_host):
         component="main",
         codename=suite,
     )
-    return mod["is_allowed_origin"](rec, rules)
+    return mod["is_allowed_origin"](rec, rules if active_rules is None else active_rules)
 
-assert allowed("Ubuntu", codename, "archive.ubuntu.com")
-assert allowed("Ubuntu", codename + "-security", "security.ubuntu.com")
-assert allowed("Ubuntu", codename + "-updates", "archive.ubuntu.com")
-assert allowed("Ubuntu", codename + "-updates", "mirrors.ustc.edu.cn")
-assert allowed("Ubuntu", codename + "-backports", "archive.ubuntu.com")
-assert not allowed("Ubuntu", codename + "-proposed", "archive.ubuntu.com")
-for suffix in ("-addon", "-webapps"):
-    suite = codename + suffix
-    assert allowed("Aiursoft Apkg", suite, apkg_host)
-    assert not allowed("Aiursoft Apkg", suite, "third-party.example")
-    assert not allowed("Unrelated vendor", suite, apkg_host)
+for active_rules in (system_rules, rules):
+    assert allowed("Ubuntu", codename, "archive.ubuntu.com", active_rules)
+    assert allowed("Ubuntu", codename + "-security", "security.ubuntu.com", active_rules)
+    assert allowed("Ubuntu", codename + "-updates", "archive.ubuntu.com", active_rules)
+    assert allowed("Ubuntu", codename + "-updates", "mirrors.ustc.edu.cn", active_rules)
+    assert allowed("Ubuntu", codename + "-backports", "archive.ubuntu.com", active_rules)
+    assert not allowed("Ubuntu", codename + "-proposed", "archive.ubuntu.com", active_rules)
+    for suffix in ("-addon", "-webapps"):
+        suite = codename + suffix
+        assert allowed("Aiursoft Apkg", suite, apkg_host, active_rules)
+        assert not allowed("Aiursoft Apkg", suite, "third-party.example", active_rules)
+        assert not allowed("Unrelated vendor", suite, apkg_host, active_rules)
 
-print(f"unattended-upgrades-policy=ok codename={codename} host={apkg_host} rules={len(rules)}")
+print(
+    f"unattended-upgrades-policy=ok codename={codename} host={apkg_host} "
+    f"policy_rules={len(rules)} system_rules={len(system_rules)}"
+)
 PY
 """
     elif identifier == "desktop.swapcontrol-memory-protection":
