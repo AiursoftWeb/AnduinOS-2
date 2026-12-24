@@ -222,6 +222,7 @@ test \"$value\" = 'nested quotes'
         self.assertIn("net.hadess.SwitcherooControl", script)
         self.assertIn("switcherooctl list", script)
         self.assertIn("gaming-helper", script)
+        self.assertIn("driver-helper", script)
         self.assertIn("20-anduinos-btrfs-nocow.conf", script)
         self.assertIn("subvol=/@libvirt", script)
         self.assertIn("get_ptyxis_setting range", script)
@@ -348,6 +349,17 @@ test \"$value\" = 'nested quotes'
         self.assertIn('"$helper" set-split-lock off', gaming_script)
         self.assertIn('"$helper" set-split-lock on', gaming_script)
         self.assertIn("/etc/sysctl.d/80-anduinos-gaming.conf", gaming_script)
+        nvidia_script = scripts["desktop.driver-center-nvidia"]
+        self.assertIn("/usr/libexec/anduinos-driver-center/driver-helper", nvidia_script)
+        self.assertIn("com.anduinos.DriverCenter.manage-drivers", nvidia_script)
+        self.assertIn("runuser -u anduinostest", nvidia_script)
+        self.assertIn("verify_nvidia_purge_plan", nvidia_script)
+        self.assertIn("switch_to_open_source_nvidia", nvidia_script)
+        self.assertIn("nvidia-container-toolkit", nvidia_script)
+        self.assertIn("linux-firmware-nvidia-graphics", nvidia_script)
+        self.assertIn("enrich_graphics_diagnostics", nvidia_script)
+        self.assertIn("secure-boot-blocked", nvidia_script)
+        self.assertIn("Switch to Open Source", nvidia_script)
         nocow_script = scripts["storage.btrfs-nocow-policy"]
         self.assertIn(
             "/usr/lib/tmpfiles.d/20-anduinos-btrfs-nocow.conf",
