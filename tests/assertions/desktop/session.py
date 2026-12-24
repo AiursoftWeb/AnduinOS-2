@@ -402,6 +402,8 @@ def _validate_cpu_z_events(output: str, username: str) -> dict[str, object]:
     )
     observed = opened.get("observed")
     allowed = {
+        "Looking for CPU-Z / GPU-Z / HWiNFO?",
+        "正在寻找 CPU-Z / GPU-Z / HWiNFO？",
         "Installing CPU-Z?",
         "正在安装 CPU-Z？",
     }
@@ -425,6 +427,8 @@ def _validate_cpu_z_events(output: str, username: str) -> dict[str, object]:
     if launcher.get("heading") not in allowed:
         raise TestFailure("The CPU-Z native recommendation has the wrong heading")
     reasons = {
+        "Windows utilities like CPU-Z / GPU-Z / HWiNFO need direct hardware or native filesystem access that a compatibility sandbox cannot provide. We recommend using Mission Center on AnduinOS.",
+        "像 CPU-Z / GPU-Z / HWiNFO 这类 Windows 工具需要直接访问硬件或原生文件系统，兼容沙盒无法提供。建议在 AnduinOS 上使用 Mission Center。",
         "CPU-X is a native Linux application that perfectly mirrors CPU-Z in functionality and interface, without the need for Windows sandboxing.",
         "CPU-X 是一款原生 Linux 应用程序，在功能和界面方面完美复刻了 CPU-Z，且无需依赖 Windows 沙盒环境。",
     }
@@ -440,7 +444,12 @@ def _validate_cpu_z_events(output: str, username: str) -> dict[str, object]:
     allowed_names = {
         "cancel": {"Cancel", "取消"},
         "force_run": {"Force Run Anyway", "仍要强制运行"},
-        "cpux_get": {"Get CPU-X", "获取 CPU-X"},
+        "cpux_get": {
+            "Get Mission Center",
+            "获取 Mission Center",
+            "Get CPU-X",
+            "获取 CPU-X",
+        },
     }
     for key, names in allowed_names.items():
         value = controls.get(key)
