@@ -169,6 +169,7 @@ RELEASE_CONTRACT_CHECKS = (
     "network.wifi-regdomain",
     "desktop.switcheroo-control",
     "desktop.control-panel-gaming",
+    "desktop.driver-center-nvidia",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
     "hardware.controller-udev-rules",
@@ -2289,6 +2290,274 @@ if [ -f /proc/sys/kernel/split_lock_mitigate ]; then
     test "$(sysctl -n kernel.split_lock_mitigate)" = 1
     printf 'split-lock-roundtrip=ok\n'
 fi
+"""
+    elif identifier == "desktop.driver-center-nvidia":
+        quoted_username = shlex.quote(username)
+        script = f"""
+set -euo pipefail
+dpkg-query -W -f='${{db:Status-Abbrev}} ${{Package}} ${{Version}}\\n' anduinos-driver-center | grep -Eq '^(ii|hi) '
+helper=/usr/libexec/anduinos-driver-center/driver-helper
+polkit=/usr/share/polkit-1/actions/com.anduinos.DriverCenter.policy
+test -x "$helper"
+test -s "$polkit"
+grep -Fq 'id="com.anduinos.DriverCenter.manage-drivers"' "$polkit"
+grep -Fq '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/anduinos-driver-center/driver-helper</annotate>' "$polkit"
+
+set +e
+unpriv_out=$(runuser -u {quoted_username} -- "$helper" install xserver-xorg-video-nouveau 2>&1)
+unpriv_rc=$?
+set -e
+test "$unpriv_rc" -eq 77
+
+set +e
+bad_pkg_out=$("$helper" install nonexistent-driver-package 2>&1)
+bad_pkg_rc=$?
+set -e
+test "$bad_pkg_rc" -ne 0
+printf '%s\\n' "$bad_pkg_out" | grep -Fq 'not offered by ubuntu-drivers'
+
+python3 - <<'PY'
+import importlib.machinery
+import importlib.util
+from types import SimpleNamespace
+import apt
+import apt_pkg
+
+assert hasattr(apt_pkg, "SELSTATE_HOLD")
+helper_path = "/usr/libexec/anduinos-driver-center/driver-helper"
+loader = importlib.machinery.SourceFileLoader("anduinos_driver_helper", helper_path)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+assert spec is not None
+helper_mod = importlib.util.module_from_spec(spec)
+loader.exec_module(helper_mod)
+
+assert helper_mod.OPEN_SOURCE_NVIDIA_PACKAGE == "xserver-xorg-video-nouveau"
+sample = [
+    "nvidia-driver-595-open",
+    "nvidia-dkms-595-open",
+    "nvidia-kernel-common-595",
+    "nvidia-kernel-source-595-open",
+    "nvidia-utils-595",
+    "nvidia-compute-utils-595",
+    "nvidia-firmware-595",
+    "nvidia-headless-no-dkms-595-server",
+    "xserver-xorg-video-nvidia-595-server",
+    "linux-modules-nvidia-595-open-generic-hwe-26.04",
+    "libnvidia-gl-595:amd64",
+    "libnvidia-compute-595:amd64",
+    "libnvidia-egl-wayland1:amd64",
+    "libnvidia-egl-gbm1:amd64",
+    "nvidia-prime",
+    "nvidia-settings",
+    "nvidia-container-toolkit",
+    "nvidia-container-toolkit-base",
+    "libnvidia-container1",
+    "libnvidia-container-tools",
+    "linux-firmware-nvidia-graphics",
+    "anduinos-desktop",
+    "xserver-xorg-video-nouveau",
+]
+selected = set(helper_mod.nvidia_driver_purge_packages(sample))
+for expected in (
+    "nvidia-driver-595-open",
+    "nvidia-dkms-595-open",
+    "nvidia-kernel-common-595",
+    "nvidia-headless-no-dkms-595-server",
+    "xserver-xorg-video-nvidia-595-server",
+    "linux-modules-nvidia-595-open-generic-hwe-26.04",
+    "libnvidia-gl-595:amd64",
+    "libnvidia-egl-wayland1:amd64",
+    "nvidia-prime",
+    "nvidia-settings",
+):
+    assert expected in selected, (expected, selected)
+for forbidden in (
+    "nvidia-container-toolkit",
+    "nvidia-container-toolkit-base",
+    "libnvidia-container1",
+    "libnvidia-container-tools",
+    "linux-firmware-nvidia-graphics",
+    "anduinos-desktop",
+    "xserver-xorg-video-nouveau",
+):
+    assert forbidden not in selected, (forbidden, selected)
+
+installed_nv = helper_mod.nvidia_driver_purge_packages()
+helper_mod.verify_nvidia_purge_plan(installed_nv)
+
+try:
+    helper_mod.verify_nvidia_purge_plan(["base-files"])
+    raise AssertionError("Essential package removal was not refused")
+except RuntimeError as exc:
+    assert "Unsafe package removal refused" in str(exc), str(exc)
+
+try:
+    helper_mod.verify_nvidia_purge_plan(["python3-apt"])
+    raise AssertionError("Reverse-dependent package removal was not refused")
+except RuntimeError as exc:
+    assert "anduinos-driver-center" in str(exc), str(exc)
+
+class _HeldCache(dict):
+    broken_count = 0
+    def clear(self):
+        pass
+    def get_changes(self):
+        return []
+
+held_item = SimpleNamespace(
+    name="nvidia-kernel-common-595",
+    fullname="nvidia-kernel-common-595:amd64",
+    installed=True,
+    essential=False,
+    _pkg=SimpleNamespace(selected_state=apt_pkg.SELSTATE_HOLD, important=False),
+)
+try:
+    helper_mod.verify_nvidia_purge_plan(
+        ["nvidia-kernel-common-595"],
+        cache=_HeldCache({{"nvidia-kernel-common-595": held_item}}),
+    )
+    raise AssertionError("Held package removal was not refused")
+except RuntimeError as exc:
+    assert "held package" in str(exc), str(exc)
+
+if not installed_nv:
+    helper_mod.switch_to_open_source_nvidia()
+
+routed = []
+orig_available = helper_mod.available_driver_packages
+orig_apt_update = helper_mod.apt_update
+orig_run = helper_mod.run
+orig_switch = helper_mod.switch_to_open_source_nvidia
+try:
+    helper_mod.available_driver_packages = lambda: {{"xserver-xorg-video-nouveau"}}
+    helper_mod.apt_update = lambda: (_ for _ in ()).throw(AssertionError("apt_update must not run for open-source switch"))
+    helper_mod.run = lambda *a, **kw: (_ for _ in ()).throw(AssertionError(f"unexpected subprocess: {{a!r}}"))
+    helper_mod.switch_to_open_source_nvidia = lambda: routed.append(True)
+    helper_mod.install_driver("xserver-xorg-video-nouveau")
+finally:
+    helper_mod.available_driver_packages = orig_available
+    helper_mod.apt_update = orig_apt_update
+    helper_mod.run = orig_run
+    helper_mod.switch_to_open_source_nvidia = orig_switch
+assert routed == [True], routed
+
+print(f"driver-helper-contract=ok installed_nvidia_count={{len(installed_nv)}}")
+PY
+
+runuser -u {quoted_username} -- python3 - <<'PY'
+from dataclasses import replace
+import gettext
+import subprocess
+from anduinos_driver_center.core import (
+    DriverOption,
+    GraphicsScan,
+    HardwareDevice,
+    enrich_graphics_diagnostics,
+    parse_ubuntu_driver_devices,
+    scan_system,
+)
+from anduinos_secureboot import DkmsState, ModuleState, SecureBootStatus
+
+graphics, secure_boot, _xbox, _dkms, _audio, _printing = scan_system()
+assert graphics.error is None, graphics.error
+
+class _StubRunner:
+    def __init__(self, responses):
+        self._responses = responses
+    def run(self, argv, timeout=None):
+        key = tuple(argv)
+        rc, out, err = self._responses.get(key, (1, "", ""))
+        return subprocess.CompletedProcess(list(argv), rc, out, err)
+
+base_device = HardwareDevice(
+    identifier="/sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0",
+    vendor="NVIDIA Corporation",
+    model="GeForce RTX Test",
+    active_driver=None,
+    driver_state_known=True,
+    active_driver_healthy=False,
+    nvidia_module_available=True,
+    options=(
+        DriverOption("nvidia-driver-595-open", "NVIDIA open", recommended=True, free=False, builtin=False, installed=True),
+        DriverOption("xserver-xorg-video-nouveau", "Nouveau", recommended=False, free=True, builtin=True, installed=False),
+    ),
+)
+
+sb_blocked = replace(
+    secure_boot,
+    enabled=True,
+    enrolled=False,
+    enrollment_pending=False,
+    status=SecureBootStatus.ENABLED,
+)
+sb_pending = replace(sb_blocked, enrollment_pending=True)
+empty_dkms = DkmsState()
+untrusted_dkms = DkmsState(
+    modules=("nvidia.ko.zst",),
+    untrusted_modules=("nvidia.ko.zst",),
+    details=(ModuleState("nvidia.ko.zst", "/lib/modules/test/updates/dkms/nvidia.ko.zst", None, False, False),),
+)
+prebuilt_runner = _StubRunner({{
+    ("modinfo", "-F", "filename", "nvidia"): (0, "/lib/modules/test/kernel/nvidia-595-open/nvidia.ko.zst\\n", ""),
+}})
+
+res_missing = enrich_graphics_diagnostics(
+    GraphicsScan(devices=(replace(base_device, nvidia_module_available=False),)),
+    sb_blocked, empty_dkms, prebuilt_runner,
+).devices[0]
+assert res_missing.nvidia_load_issue == "module-missing", res_missing
+
+res_pending = enrich_graphics_diagnostics(
+    GraphicsScan(devices=(base_device,)),
+    sb_pending, untrusted_dkms, prebuilt_runner,
+).devices[0]
+assert res_pending.nvidia_load_issue == "secure-boot-pending", res_pending
+
+res_blocked = enrich_graphics_diagnostics(
+    GraphicsScan(devices=(base_device,)),
+    sb_blocked, untrusted_dkms, prebuilt_runner,
+).devices[0]
+assert res_blocked.nvidia_load_issue == "secure-boot-blocked", res_blocked
+
+res_prebuilt = enrich_graphics_diagnostics(
+    GraphicsScan(devices=(base_device,)),
+    sb_blocked, empty_dkms, prebuilt_runner,
+).devices[0]
+assert res_prebuilt.nvidia_load_issue == "unbound-driver", res_prebuilt
+
+ubuntu_drivers_sample = "\\n".join([
+    "== /sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0 ==",
+    "modalias : pci:v000010DEd00002584sv00000000sd00000000bc03sc00i00",
+    "vendor   : NVIDIA Corporation",
+    "model    : GeForce RTX Test",
+    "driver   : nvidia-driver-595-open - distro non-free recommended",
+    "driver   : xserver-xorg-video-nouveau - distro free builtin",
+])
+post_purge_runner = _StubRunner({{
+    ("lspci", "-k", "-s", "0000:01:00.0"): (0, "01:00.0 VGA compatible controller: NVIDIA\\n\\tKernel driver in use: nvidia\\n", ""),
+    ("modinfo", "-F", "version", "nvidia"): (1, "", "modinfo: ERROR: Module nvidia not found."),
+    ("modinfo", "-F", "filename", "nvidia"): (1, "", "modinfo: ERROR: Module nvidia not found."),
+    ("dpkg-query", "-W", "-f=${{db:Status-Abbrev}}", "nvidia-driver-595-open"): (1, "", ""),
+    ("dpkg-query", "-W", "-f=${{db:Status-Abbrev}}", "xserver-xorg-video-nouveau"): (1, "", ""),
+}})
+parsed = parse_ubuntu_driver_devices(ubuntu_drivers_sample, post_purge_runner)
+assert len(parsed) == 1, parsed
+post_purge = parsed[0]
+assert post_purge.active_driver == "nvidia", post_purge
+assert post_purge.active_driver_healthy is True, post_purge
+assert post_purge.restart_required is True, post_purge
+assert post_purge.active_driver_error is None, post_purge
+
+zh_t = gettext.translation("anduinos-driver-center", "/usr/share/locale", languages=["zh_CN"])
+for msgid in (
+    "Switch to Open Source",
+    "NVIDIA kernel module is blocked by Secure Boot",
+):
+    translated = zh_t.gettext(msgid)
+    assert translated and translated != msgid, (msgid, translated)
+
+print(f"driver-center-diagnostics-contract=ok live_devices={{len(graphics.devices)}}")
+PY
 """
     elif identifier == "boot.plymouth-theme-selection":
         script = r"""
