@@ -33,6 +33,16 @@ class ScenarioResult:
     promoted_base: PromotedBase | None = None
 
 
+def expects_single_os_rtc_utc(scenario: Scenario) -> bool:
+    """Single-OS installs keep UTC RTC; Windows coexistence switches to localtime."""
+
+    storage_mode = getattr(scenario, "storage_mode", StorageMode.AUTOMATIC)
+    return not (
+        getattr(storage_mode, "windows_bootnext", False)
+        or getattr(storage_mode, "alongside_windows", False)
+    )
+
+
 def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
     """Declare exactly the assertion boundaries emitted for one scenario."""
 
@@ -85,10 +95,7 @@ def scenario_check_ids(scenario: Scenario) -> tuple[str, ...]:
     )
     installed_index = checks.index("installed-contracts") + 1
     checks[installed_index:installed_index] = RELEASE_CONTRACT_CHECKS
-    if not (
-        getattr(getattr(scenario, "storage_mode", StorageMode.AUTOMATIC), "windows_bootnext", False)
-        or getattr(getattr(scenario, "storage_mode", StorageMode.AUTOMATIC), "alongside_windows", False)
-    ):
+    if expects_single_os_rtc_utc(scenario):
         checks.insert(checks.index("installed.system-release"), "system.single-os-rtc-utc")
     # The Wi-Fi lab verifies local connectivity without DNS or Internet access.
     if getattr(scenario, "encrypted", False):
