@@ -348,6 +348,8 @@ test \"$value\" = 'nested quotes'
         self.assertIn("/usr/libexec/anduinos-control-panel/gaming-helper", gaming_script)
         self.assertIn("com.anduinos.ControlPanel.manage-gaming", gaming_script)
         self.assertIn("inspect_gaming", gaming_script)
+        self.assertIn("expected_user=anduinostest", gaming_script)
+        self.assertNotIn("pwd.getpwall()", gaming_script)
         self.assertIn('"$helper" set-split-lock off', gaming_script)
         self.assertIn('"$helper" set-split-lock on', gaming_script)
         self.assertIn("/etc/sysctl.d/80-anduinos-gaming.conf", gaming_script)
