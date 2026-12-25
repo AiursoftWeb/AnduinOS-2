@@ -63,7 +63,19 @@ class BootChecks:
         expected_loader = "\\" + relative_loader.replace("/", "\\")
         script = f"""
 set -uo pipefail
-esp_device=$(lsblk -pnro NAME,PARTLABEL,FSTYPE,TYPE | awk '$2 == "efi-system" && $3 == "vfat" && $4 == "part" {{ print $1; exit }}')
+nvram_output=$(efibootmgr --verbose 2>&1 || true)
+first_boot=$(printf '%s\n' "$nvram_output" | awk '/^BootOrder:/ {{ split($2, a, ","); print a[1]; exit }}')
+first_partuuid=""
+if [ -n "$first_boot" ]; then
+    first_partuuid=$(printf '%s\n' "$nvram_output" | awk -v id="Boot${{first_boot}}" 'toupper(substr($0, 1, length(id))) == toupper(id) {{ if (match($0, /GPT,[{{}}]?[0-9A-Fa-f-]+[{{}}]?/)) {{ u = substr($0, RSTART + 4, RLENGTH - 4); gsub(/[{{}}]/, "", u); print tolower(u); exit }} }}')
+fi
+esp_device=""
+if [ -n "$first_partuuid" ]; then
+    esp_device=$(lsblk -pnro NAME,PARTUUID,FSTYPE,TYPE | awk -v uuid="$first_partuuid" 'tolower($2) == uuid && $3 == "vfat" && $4 == "part" {{ print $1; exit }}')
+fi
+if [ -z "$esp_device" ]; then
+    esp_device=$(lsblk -pnro NAME,PARTTYPE,FSTYPE,TYPE | awk 'tolower($2) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" && $3 == "vfat" && $4 == "part" {{ print $1; exit }}')
+fi
 esp_partuuid=missing
 vendor_loader=missing
 fallback_registrar=unknown
@@ -77,7 +89,6 @@ if [ -n "$esp_device" ] && [ -b "$esp_device" ]; then
     fi
     rmdir "$mountpoint" 2>/dev/null || true
 fi
-nvram_output=$(efibootmgr --verbose 2>&1 || true)
 printf 'ESP_DEVICE=%s\n' "${{esp_device:-missing}}"
 printf 'ESP_PARTUUID=%s\n' "${{esp_partuuid:-missing}}"
 printf 'VENDOR_LOADER=%s\n' "$vendor_loader"

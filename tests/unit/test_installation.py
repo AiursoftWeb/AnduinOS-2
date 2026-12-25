@@ -610,6 +610,82 @@ class BootContractTests(unittest.TestCase):
         self.assertIn("EFI/BOOT/fbx64.efi", script)
         self.assertIn("efibootmgr --verbose", script)
 
+    def test_uefi_registration_probe_resolves_shared_windows_dual_and_fallback_esps(self):
+        runner = object.__new__(ScenarioRunner)
+        runner.architecture = Architecture.AMD64
+        runner._check_note = Mock()
+        scenario = SimpleNamespace(
+            id="uefi-registration-esp-resolution",
+            firmware=Firmware.UEFI_NO_SECURE_BOOT,
+        )
+        serial = Mock()
+        serial.run.return_value = CommandResult(
+            self._uefi_registration_evidence(), 0
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            runner._assert_uefi_boot_registration(
+                SimpleNamespace(serial=serial), scenario, Path(directory)
+            )
+            script = serial.run.call_args.args[0]
+
+            cases = (
+                (
+                    "shared-windows-esp",
+                    "BootOrder: 0004,0002\n"
+                    "Boot0004* AnduinOS\tHD(1,GPT,6fe71f49-7485-4390-89d9-db3396414cb0,0x800,0x100000)/\\EFI\\AnduinOS\\shimx64.efi\n",
+                    "/dev/vda1 6fe71f49-7485-4390-89d9-db3396414cb0 vfat part\n",
+                    "/dev/vda1 c12a7328-f81f-11d2-ba4b-00a0c93ec93b vfat part\n",
+                    "/dev/vda1",
+                ),
+                (
+                    "dual-esp-picks-registered-anduinos-esp",
+                    "BootOrder: 0005,0004\n"
+                    "Boot0004* Windows Boot Manager\tHD(1,GPT,2164a7f6-aecf-4a76-9cdd-30bb5896686e,0x800,0x80000)/\\EFI\\Microsoft\\Boot\\bootmgfw.efi\n"
+                    "Boot0005* AnduinOS\tHD(2,GPT,{3EDB9B48-4830-4F5C-860F-CC5DA42F1090},0x80800,0x200000)/\\EFI\\AnduinOS\\shimx64.efi\n",
+                    "/dev/vda1 2164a7f6-aecf-4a76-9cdd-30bb5896686e vfat part\n"
+                    "/dev/vda2 3edb9b48-4830-4f5c-860f-cc5da42f1090 vfat part\n",
+                    "/dev/vda1 c12a7328-f81f-11d2-ba4b-00a0c93ec93b vfat part\n"
+                    "/dev/vda2 c12a7328-f81f-11d2-ba4b-00a0c93ec93b vfat part\n",
+                    "/dev/vda2",
+                ),
+                (
+                    "fallback-to-gpt-esp-guid-without-bootorder",
+                    "BootCurrent: 0002\n",
+                    "/dev/vda1 6fe71f49-7485-4390-89d9-db3396414cb0 vfat part\n",
+                    "/dev/vda1 C12A7328-F81F-11D2-BA4B-00A0C93EC93B vfat part\n",
+                    "/dev/vda1",
+                ),
+            )
+            for name, nvram, lsblk_partuuid, lsblk_parttype, expected_dev in cases:
+                with self.subTest(case=name):
+                    stub_dir = Path(directory) / name
+                    stub_dir.mkdir()
+                    (stub_dir / "efibootmgr").write_text(
+                        f"#!/bin/sh\ncat <<'EOF'\n{nvram}EOF\n", encoding="utf-8"
+                    )
+                    (stub_dir / "efibootmgr").chmod(0o755)
+                    (stub_dir / "lsblk").write_text(
+                        "#!/bin/sh\n"
+                        'case "$*" in\n'
+                        f"  *PARTUUID*) cat <<'EOF'\n{lsblk_partuuid}EOF\n;;\n"
+                        f"  *PARTTYPE*) cat <<'EOF'\n{lsblk_parttype}EOF\n;;\n"
+                        "esac\n",
+                        encoding="utf-8",
+                    )
+                    (stub_dir / "lsblk").chmod(0o755)
+                    env = dict(os.environ)
+                    env["PATH"] = f"{stub_dir}:{env.get('PATH', '')}"
+                    run = subprocess.run(
+                        ("bash", "-c", script),
+                        env=env,
+                        text=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        check=False,
+                    )
+                    self.assertEqual(0, run.returncode, run.stderr)
+                    self.assertIn(f"ESP_DEVICE={expected_dev}\n", run.stdout)
+
     def test_uefi_registration_probe_tracks_architecture_and_secure_boot(self):
         cases = (
             (

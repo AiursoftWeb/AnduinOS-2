@@ -435,6 +435,11 @@ test \"$value\" = 'nested quotes'
         self.assertIn("ANDUINOS_OS_PROBER_CACHE_ONLY", grub_policy_script)
         self.assertIn("save_env recordfail", grub_policy_script)
         self.assertIn("0o600", grub_policy_script)
+        self.assertIn('initial["external_timeout_sections"] == []', grub_policy_script)
+        self.assertNotIn(
+            "if [ ! -f /usr/lib/python3/dist-packages/anduinos_boot_policy.py ]; then",
+            grub_policy_script,
+        )
         contracts_source = (ROOT / "business/install/contracts.py").read_text(
             encoding="utf-8"
         )
