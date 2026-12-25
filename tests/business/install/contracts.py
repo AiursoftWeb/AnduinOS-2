@@ -27,7 +27,7 @@ class InstallationContracts:
                 failures,
                 artifacts,
             )
-        if not getattr(scenario, "storage_mode", StorageMode.AUTOMATIC).windows_bootnext:
+        if expects_single_os_rtc_utc(scenario):
             self._collect_gate_failure(
                 scenario,
                 "system.single-os-rtc-utc",
