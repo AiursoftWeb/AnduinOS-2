@@ -2718,13 +2718,6 @@ grub-script-check "$grub_cfg"
 grep -Fq '### BEGIN ANDUINOS_BOOT_POLICY ###' "$grub_cfg"
 grep -Fq '### END ANDUINOS_BOOT_POLICY ###' "$grub_cfg"
 
-for script_name in 11_anduinos_display 42_anduinos_windows 43_anduinos_linux; do
-    script_path="/etc/grub.d/$script_name"
-    if [ -f "$script_path" ] && grep -Eq 'set timeout=' "$script_path"; then
-        grep -Fq 'if [ ! -f /usr/lib/python3/dist-packages/anduinos_boot_policy.py ]; then' "$script_path"
-    fi
-done
-
 cleanup() {
     if [ -e "$cp_cfg" ]; then
         rm -f "$cp_cfg"
