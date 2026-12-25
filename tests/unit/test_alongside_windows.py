@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import inspect
+import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from business.install.alongside_windows import AlongsideWindowsChecks
 from business.install.context import expects_single_os_rtc_utc, scenario_check_ids
 from business.install.contracts import InstallationContracts
 from framework.model import Architecture, StorageMode, TestMatrix
@@ -75,3 +80,46 @@ class AlongsideWindowsAcceptanceTests(unittest.TestCase):
             self.assertIn("system.single-os-rtc-utc", single_runner.invoked)
             self.assertTrue(set(single_runner.invoked).issubset(set(scenario_check_ids(single_os))))
             rtc_mock.assert_called_once()
+
+    def test_sentinel_digest_is_mountpoint_independent(self):
+        seed_src = inspect.getsource(AlongsideWindowsChecks._seed_windows_ntfs_disk)
+        verify_src = inspect.getsource(AlongsideWindowsChecks._verify_alongside_windows_preserved)
+        seed_line = re.search(r"^sha=.*$", seed_src, re.MULTILINE)
+        verify_line = re.search(r"^sha=.*$", verify_src, re.MULTILINE)
+        self.assertIsNotNone(seed_line)
+        self.assertIsNotNone(verify_line)
+
+        with (
+            tempfile.TemporaryDirectory(prefix="anduinos-winseed-") as seed_dir,
+            tempfile.TemporaryDirectory(prefix="anduinos-wincheck-") as check_dir,
+        ):
+            for base in (seed_dir, check_dir):
+                target = Path(base) / "Users" / "Anduin"
+                target.mkdir(parents=True)
+                (target / "hello.txt").write_text("AnduinOS Alongside Windows NTFS Sentinel\n")
+                (target / "sentinel.bin").write_bytes(b"0123456789abcdef" * 64)
+
+            seed_out = subprocess.check_output(
+                ["bash", "-euo", "pipefail", "-c", f'mnt="$1"\n{seed_line.group(0)}\nprintf "%s\\n%s\\n" "$sha" "$PWD"', "_", seed_dir],
+                text=True,
+                cwd="/tmp",
+            ).splitlines()
+            verify_out = subprocess.check_output(
+                ["bash", "-euo", "pipefail", "-c", f'mnt="$1"\n{verify_line.group(0)}\nprintf "%s\\n%s\\n" "$sha" "$PWD"', "_", check_dir],
+                text=True,
+                cwd="/tmp",
+            ).splitlines()
+
+            self.assertEqual(seed_out[0], verify_out[0])
+            self.assertRegex(seed_out[0], r"^[0-9a-f]{64}$")
+            self.assertEqual(seed_out[1], "/tmp")
+            self.assertEqual(verify_out[1], "/tmp")
+
+            # Mutating sentinel content must invalidate the digest.
+            (Path(check_dir) / "Users" / "Anduin" / "hello.txt").write_text("tampered\n")
+            mutated_sha = subprocess.check_output(
+                ["bash", "-euo", "pipefail", "-c", f'mnt="$1"\n{verify_line.group(0)}\nprintf "%s\\n" "$sha"', "_", check_dir],
+                text=True,
+                cwd="/tmp",
+            ).strip()
+            self.assertNotEqual(seed_out[0], mutated_sha)

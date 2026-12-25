@@ -41,7 +41,7 @@ mount -t ntfs3 /dev/vda2 "$mnt"
 mkdir -p "$mnt/Users/Anduin" "$mnt/Windows/System32"
 printf 'AnduinOS Alongside Windows NTFS Sentinel\n' > "$mnt/Users/Anduin/hello.txt"
 dd if=/dev/urandom of="$mnt/Users/Anduin/sentinel.bin" bs=1M count=8 status=none
-sha=$(sha256sum "$mnt/Users/Anduin/hello.txt" "$mnt/Users/Anduin/sentinel.bin" | sha256sum | awk '{print $1}')
+sha=$(cd "$mnt" && sha256sum Users/Anduin/hello.txt Users/Anduin/sentinel.bin | sha256sum | awk '{print $1}')
 umount "$mnt"
 
 printf 'WINDOWS_SENTINEL_SHA256=%s\n' "$sha"
@@ -85,7 +85,7 @@ test "$size_p2" -lt $((115 * 1024 * 1024 * 1024))
 test "$size_p3" -ge $((750 * 1024 * 1024))
 
 mount -t ntfs3 -o ro /dev/vda2 "$mnt"
-sha=$(sha256sum "$mnt/Users/Anduin/hello.txt" "$mnt/Users/Anduin/sentinel.bin" | sha256sum | awk '{print $1}')
+sha=$(cd "$mnt" && sha256sum Users/Anduin/hello.txt Users/Anduin/sentinel.bin | sha256sum | awk '{print $1}')
 umount "$mnt"
 printf 'POST_WINDOWS_SENTINEL_SHA256=%s\n' "$sha"
 printf 'POST_P2_BYTES=%s\nPOST_P3_BYTES=%s\n' "$size_p2" "$size_p3"
