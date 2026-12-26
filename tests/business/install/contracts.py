@@ -3,6 +3,110 @@
 from .context import *  # noqa: F403
 
 
+def _desktop_session_contract_script(
+    *,
+    extension_dir: Path = Path("/usr/share/gnome-shell/extensions"),
+    cursor_dir: Path = Path("/usr/share/icons/Fluent-dark-cursors/cursors"),
+    poll_timeout_seconds: float = 15.0,
+) -> str:
+    """Render the fail-closed installed desktop session & native theme-sync gate."""
+    poll_iters = max(1, int(round(poll_timeout_seconds / 0.2)))
+    return f"""
+set -euo pipefail
+extensions={shlex.quote(str(extension_dir))}
+cursors={shlex.quote(str(cursor_dir))}
+poll_iters={poll_iters}
+
+theme=$(gsettings get org.gnome.desktop.interface cursor-theme)
+size=$(gsettings get org.gnome.desktop.interface cursor-size)
+touchpad_click=$(gsettings get org.gnome.desktop.peripherals.touchpad click-method)
+user_timeout_stop=$(systemctl --user show -p DefaultTimeoutStopUSec --value)
+printf 'cursor-theme=%s\\ncursor-size=%s\\ntouchpad-click-method=%s\\nuser-timeout-stop=%s\\n' \\
+    "$theme" "$size" "$touchpad_click" "$user_timeout_stop"
+test "$theme" = "'Fluent-dark-cursors'"
+test "$size" = 32
+test "$touchpad_click" = "'areas'"
+test "$user_timeout_stop" = 10s
+test -d "$cursors"
+test -e "$cursors/left_ptr"
+
+# Retired brgvos accent extensions must not be shipped; accent sync is owned by
+# the native systemd user service anduinos-theme-sync (theme-sync.service).
+for retired in accent-gtk-theme@brgvos accent-icons-theme@brgvos accent-user-theme@brgvos; do
+    if [ -e "$extensions/$retired" ]; then
+        printf 'Retired accent extension still present: %s\\n' "$extensions/$retired" >&2
+        exit 1
+    fi
+done
+
+ts_state=""
+for _ in $(seq 1 "$poll_iters"); do
+    ts_state=$(systemctl --user is-active theme-sync.service 2>/dev/null || true)
+    if [ "$ts_state" = "active" ]; then
+        break
+    fi
+    sleep 0.2
+done
+printf 'theme-sync-service=%s\\n' "$ts_state"
+test "$ts_state" = "active"
+
+if gsettings list-keys org.gnome.desktop.interface | grep -Fxq accent-color; then
+    orig_scheme=$(gsettings get org.gnome.desktop.interface color-scheme | tr -d "'")
+    orig_accent=$(gsettings get org.gnome.desktop.interface accent-color | tr -d "'")
+    orig_gtk=$(gsettings get org.gnome.desktop.interface gtk-theme | tr -d "'")
+    orig_icon=$(gsettings get org.gnome.desktop.interface icon-theme | tr -d "'")
+    orig_shell=$(gsettings get org.gnome.shell.extensions.user-theme name | tr -d "'")
+
+    restore_theme() {{
+        gsettings set org.gnome.desktop.interface color-scheme "$orig_scheme" || true
+        gsettings set org.gnome.desktop.interface accent-color "$orig_accent" || true
+        gsettings set org.gnome.desktop.interface gtk-theme "$orig_gtk" || true
+        gsettings set org.gnome.desktop.interface icon-theme "$orig_icon" || true
+        gsettings set org.gnome.shell.extensions.user-theme name "$orig_shell" || true
+    }}
+    trap restore_theme EXIT
+
+    wait_theme() {{
+        local exp_gtk="$1" exp_icon="$2" exp_shell="$3"
+        local g="" i="" s=""
+        for _ in $(seq 1 "$poll_iters"); do
+            g=$(gsettings get org.gnome.desktop.interface gtk-theme | tr -d "'")
+            i=$(gsettings get org.gnome.desktop.interface icon-theme | tr -d "'")
+            s=$(gsettings get org.gnome.shell.extensions.user-theme name | tr -d "'")
+            if [ "$g" = "$exp_gtk" ] && [ "$i" = "$exp_icon" ] && [ "$s" = "$exp_shell" ]; then
+                return 0
+            fi
+            sleep 0.2
+        done
+        printf 'theme-sync mismatch: got gtk=%s icon=%s shell=%s; expected gtk=%s icon=%s shell=%s\\n' \\
+            "$g" "$i" "$s" "$exp_gtk" "$exp_icon" "$exp_shell" >&2
+        return 1
+    }}
+
+    test "$orig_gtk" = "Fluent-round-Dark"
+    test "$orig_icon" = "Fluent-dark"
+    test "$orig_shell" = "Fluent-round-Dark"
+
+    # 1. Changing accent-color updates GTK, icon, and GNOME Shell user-theme together.
+    gsettings set org.gnome.desktop.interface accent-color purple
+    wait_theme "Fluent-round-purple-Dark" "Fluent-purple-dark" "Fluent-round-purple-Dark"
+    printf 'theme-sync-purple=ok\\n'
+
+    # 2. Custom non-Fluent icon theme is preserved across accent changes.
+    gsettings set org.gnome.desktop.interface icon-theme Adwaita
+    gsettings set org.gnome.desktop.interface accent-color green
+    wait_theme "Fluent-round-green-Dark" "Adwaita" "Fluent-round-green-Dark"
+    printf 'theme-sync-custom-icon-preserved=ok\\n'
+
+    # 3. Restore defaults cleanly and verify return to baseline.
+    restore_theme
+    trap - EXIT
+    wait_theme "$orig_gtk" "$orig_icon" "$orig_shell"
+    printf 'theme-sync-restored=ok\\n'
+fi
+"""
+
+
 class InstallationContracts:
     def _assert_installed_release_contracts(
         self,
@@ -152,27 +256,13 @@ class InstallationContracts:
     ) -> None:
         assert vm.serial is not None
         self.status(scenario.id, "Checking the active GNOME desktop contracts")
-        script = r"""
-set -euo pipefail
-theme=$(gsettings get org.gnome.desktop.interface cursor-theme)
-size=$(gsettings get org.gnome.desktop.interface cursor-size)
-touchpad_click=$(gsettings get org.gnome.desktop.peripherals.touchpad click-method)
-user_timeout_stop=$(systemctl --user show -p DefaultTimeoutStopUSec --value)
-printf 'cursor-theme=%s\ncursor-size=%s\ntouchpad-click-method=%s\nuser-timeout-stop=%s\n' \
-    "$theme" "$size" "$touchpad_click" "$user_timeout_stop"
-test "$theme" = "'Fluent-dark-cursors'"
-test "$size" = 32
-test "$touchpad_click" = "'areas'"
-test "$user_timeout_stop" = 10s
-test -d /usr/share/icons/Fluent-dark-cursors/cursors
-test -e /usr/share/icons/Fluent-dark-cursors/cursors/left_ptr
-"""
+        script = _desktop_session_contract_script()
         result = vm.serial.run(
             _desktop_command(
                 self.defaults.username,
                 ("bash", "-lc", script),
             ),
-            timeout=60,
+            timeout=90,
         )
         (artifacts / "installed-desktop-contracts.txt").write_text(
             result.stdout + "\n", encoding="utf-8"

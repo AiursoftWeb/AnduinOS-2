@@ -12,11 +12,22 @@ def _gnome_extension_policy_script(
         "simple-weather@romanlefler.com",
         "network-stats@gnome.noroadsleft.xyz",
     )
+    retired = (
+        "accent-gtk-theme@brgvos",
+        "accent-icons-theme@brgvos",
+        "accent-user-theme@brgvos",
+    )
     return f"""
 set -euo pipefail
 extensions={shlex.quote(str(extension_dir))}
 evidence={shlex.quote(str(evidence_dir))}
 installed=$(find "$extensions" -mindepth 1 -maxdepth 1 -type d -printf '%f\\n' | sort)
+for uuid in {shlex.quote(retired[0])} {shlex.quote(retired[1])} {shlex.quote(retired[2])}; do
+    if printf '%s\\n' "$installed" | grep -Fxq "$uuid"; then
+        printf 'Retired extension must not be installed: %s\\n' "$uuid"
+        exit 1
+    fi
+done
 configured=$(gsettings get org.gnome.shell enabled-extensions | tr "'[]," '\\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | sed '/^$/d' | sort)
 expected=$(printf '%s\\n' "$installed" | grep -Fvx {shlex.quote(excluded[0])} | grep -Fvx {shlex.quote(excluded[1])})
 printf '%s\\n' "$installed" > "$evidence/anduinos-extensions-installed"

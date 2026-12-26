@@ -92,3 +92,23 @@ class ExtensionPolicyTests(unittest.TestCase):
 
     def test_optional_extensions_still_must_not_be_active(self):
         self.assertNotEqual(self._run_gate(optional="ACTIVE").returncode, 0)
+
+    def test_retired_brgvos_accent_extensions_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            extensions = root / "extensions"
+            extensions.mkdir()
+            for uuid in (
+                "simple-weather@romanlefler.com",
+                "network-stats@gnome.noroadsleft.xyz",
+                "accent-gtk-theme@brgvos",
+            ):
+                folder = extensions / uuid
+                folder.mkdir()
+                (folder / "metadata.json").write_text(json.dumps({"uuid": uuid}))
+            result = subprocess.run(
+                ["bash", "-c", _gnome_extension_policy_script(extensions, root)],
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("accent-gtk-theme@brgvos", result.stdout + result.stderr)
