@@ -171,6 +171,7 @@ RELEASE_CONTRACT_CHECKS = (
     "desktop.switcheroo-control",
     "desktop.control-panel-gaming",
     "desktop.driver-center-nvidia",
+    "desktop.driver-center-fingerprint",
     "desktop.swapcontrol-memory-protection",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
@@ -2629,6 +2630,85 @@ print(
     f"unattended-upgrades-policy=ok codename={codename} host={apkg_host} "
     f"policy_rules={len(rules)} system_rules={len(system_rules)}"
 )
+PY
+"""
+    elif identifier == "desktop.driver-center-fingerprint":
+        quoted_username = shlex.quote(username)
+        script = f"""
+set -euo pipefail
+for pkg in fprintd libpam-fprintd libfprint-2-2 libfprint-2-tod1 anduinos-driver-center; do
+    dpkg-query -W -f='${{db:Status-Abbrev}} ${{Package}} ${{Version}}\\n' "$pkg" | grep -Eq '^(ii|hi) '
+done
+load_state=$(systemctl show -p LoadState --value fprintd.service)
+active_state=$(systemctl show -p ActiveState --value fprintd.service)
+printf 'fprintd-load=%s\\nfprintd-active=%s\\n' "$load_state" "$active_state"
+test "$load_state" = loaded
+test "$active_state" != failed
+
+helper=/usr/libexec/anduinos-driver-center/driver-helper
+test -x "$helper"
+set +e
+unpriv_out=$(runuser -u {quoted_username} -- "$helper" install-fingerprint 2>&1)
+unpriv_rc=$?
+set -e
+test "$unpriv_rc" -eq 77
+
+python3 - <<'PY'
+from pathlib import Path
+import subprocess
+import tempfile
+from anduinos_driver_center.fingerprint import (
+    FINGERPRINT_PACKAGES,
+    fingerprint_state,
+    google_driver_search_url,
+    linux_hardware_url,
+)
+
+# Real VM without fingerprint hardware: packages & service healthy, sidebar hidden.
+live = fingerprint_state()
+assert live.packages_installed, live
+assert live.service_healthy, live
+assert not live.detected, live
+
+class _FakeRunner:
+    def __init__(self, responses):
+        self._responses = responses
+    def run(self, command, timeout=10):
+        return self._responses.get(tuple(command), subprocess.CompletedProcess([], 1, "", ""))
+
+def _res(rc, out="", err=""):
+    return subprocess.CompletedProcess([], rc, out, err)
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    dev = root / "1-4"
+    dev.mkdir()
+    (dev / "idVendor").write_text("27c6\\n")
+    (dev / "idProduct").write_text("5335\\n")
+    (dev / "manufacturer").write_text("Shenzhen Goodix Technology Co.,Ltd.\\n")
+    (dev / "product").write_text("Goodix Fingerprint Device\\n")
+
+    healthy_resp = {{
+        ("systemctl", "show", "-p", "LoadState", "-p", "ActiveState", "--value", "fprintd.service"): _res(0, "loaded\\ninactive\\n"),
+        ("busctl", "call", "net.reactivated.Fprint", "/net/reactivated/Fprint/Manager", "net.reactivated.Fprint.Manager", "GetDevices"): _res(0, "ao 0\\n"),
+    }}
+    for p in FINGERPRINT_PACKAGES:
+        healthy_resp[("dpkg-query", "-W", "-f=${{db:Status-Abbrev}}", p)] = _res(0, "ii ")
+        healthy_resp[("dpkg-query", "-W", "-f=${{Version}}", p)] = _res(0, "1.0")
+    unsupported = fingerprint_state(_FakeRunner(healthy_resp), sysfs_root=root)
+    assert unsupported.detected and unsupported.has_unsupported and not unsupported.has_unverified, unsupported
+    assert not unsupported.needs_attention, unsupported
+    assert linux_hardware_url(unsupported.unsupported_devices[0].usb_id) == "https://linux-hardware.org/?id=usb:27c6-5335"
+    assert "27c6%3A5335" in google_driver_search_url(unsupported.unsupported_devices[0])
+
+    missing_resp = {{
+        ("systemctl", "show", "-p", "LoadState", "-p", "ActiveState", "--value", "fprintd.service"): _res(0, "not-found\\ninactive\\n"),
+    }}
+    unverified = fingerprint_state(_FakeRunner(missing_resp), sysfs_root=root)
+    assert unverified.detected and unverified.has_unverified and not unverified.has_unsupported, unverified
+    assert unverified.needs_attention, unverified
+
+print("driver-center-fingerprint=passed")
 PY
 """
     elif identifier == "desktop.swapcontrol-memory-protection":
