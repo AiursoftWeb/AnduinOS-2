@@ -172,6 +172,7 @@ RELEASE_CONTRACT_CHECKS = (
     "desktop.control-panel-gaming",
     "desktop.driver-center-nvidia",
     "desktop.driver-center-fingerprint",
+    "desktop.driver-center-displays",
     "desktop.swapcontrol-memory-protection",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
@@ -2709,6 +2710,76 @@ with tempfile.TemporaryDirectory() as tmp:
     assert unverified.needs_attention, unverified
 
 print("driver-center-fingerprint=passed")
+PY
+"""
+    elif identifier == "desktop.driver-center-displays":
+        script = r"""
+set -euo pipefail
+dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' anduinos-driver-center | grep -Eq '^(ii|hi) '
+
+python3 - <<'PY'
+import gettext
+from anduinos_driver_center.displays import (
+    DisplayInfo,
+    DisplaysState,
+    displays_state,
+    parse_mutter_display_config,
+)
+from anduinos_driver_center.displays_ui import (
+    displays_navigation_summary,
+    displays_navigation_tone,
+    displays_overview_description,
+)
+
+# Calling displays_state() outside a desktop session must fail gracefully.
+live = displays_state()
+assert isinstance(live, DisplaysState), live
+
+# Verify Mutter DisplayConfig parsing and the >= 75 Hz refresh-rate policy.
+raw_warn = (
+    1,
+    [(
+        ("DP-1", "PHL", "27M2N6500P", "0000"),
+        [
+            ("2560x1440@280.001", 2560, 1440, 280.001, 1.0, [1.0], {}),
+            ("2560x1440@120.000", 2560, 1440, 120.0, 1.0, [1.0], {}),
+            ("2560x1440@59.950", 2560, 1440, 59.95, 1.0, [1.0], {"is-current": True}),
+        ],
+        {
+            "is-builtin": False,
+            "display-name": 'Philips 27"',
+            "min-refresh-rate": 48,
+            "color-mode": 0,
+            "supported-color-modes": [0, 2, 1],
+        },
+    )],
+    [(0, 0, 1.0, 0, True, [("DP-1", "PHL", "27M2N6500P", "0000")], {})],
+    {"layout-mode": 1},
+)
+warn_state = parse_mutter_display_config(raw_warn)
+assert warn_state.available and warn_state.has_refresh_rate_warning, warn_state
+d = warn_state.displays[0]
+assert d.product == "27M2N6500P" and d.is_primary, d
+assert d.vrr_supported and d.min_refresh_hz == 48 and d.hdr_supported and not d.hdr_enabled, d
+assert displays_navigation_tone(warn_state) == "warning"
+assert "60 Hz" in displays_navigation_summary(warn_state) and "280 Hz" in displays_navigation_summary(warn_state)
+assert "Philips" in displays_overview_description(warn_state)
+
+# 120 Hz on a 280 Hz monitor clears the warning; 60 Hz native monitor never warns.
+ok_120 = DisplayInfo("DP-1", "Philips 27\"", 2560, 1440, 120.0, 280.0)
+ok_60 = DisplayInfo("HDMI-1", "Office 60Hz", 1920, 1080, 60.0, 60.0)
+warn_75 = DisplayInfo("HDMI-1", "Panel 75Hz", 1920, 1080, 60.0, 75.0)
+ok_75 = DisplayInfo("HDMI-1", "Panel 75Hz", 1920, 1080, 75.0, 75.0)
+assert not ok_120.refresh_rate_warning and not ok_60.refresh_rate_warning
+assert warn_75.refresh_rate_warning and not ok_75.refresh_rate_warning
+assert displays_navigation_tone(DisplaysState(displays=(ok_120, ok_60), available=True)) is None
+
+# Verify compiled zh_CN localization is installed on the target image.
+zh = gettext.translation("anduinos-driver-center", "/usr/share/locale", languages=["zh_CN"])
+assert zh.gettext("Displays") == "显示器", zh.gettext("Displays")
+assert zh.gettext("Refresh rate may be set too low") == "刷新率可能设置过低"
+
+print("driver-center-displays=passed")
 PY
 """
     elif identifier == "desktop.swapcontrol-memory-protection":
