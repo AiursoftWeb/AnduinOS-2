@@ -27,7 +27,7 @@ POLICY_PATH = ROOT / "assertions/journal-policy.json"
 VERSIONS = {
     "gdm3": "50.1-0ubuntu0.1",
     "gnome-shell-extension-desktop-icons-ng-anduinos": "2.0.2-2+resolute",
-    "gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos": "2.1.1-1+resolute",
+    "gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos": "2.1.2-0+resolute",
     "gnome-shell": "50.1-0ubuntu1.2",
     "gnome-settings-daemon": "50.0-1ubuntu1",
     "malcontent": "0.14.0-0ubuntu1.2",
