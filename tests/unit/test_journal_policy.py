@@ -27,8 +27,10 @@ POLICY_PATH = ROOT / "assertions/journal-policy.json"
 VERSIONS = {
     "gdm3": "50.1-0ubuntu0.1",
     "gnome-shell-extension-desktop-icons-ng-anduinos": "2.0.2-2+resolute",
+    "gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos": "2.1.1-1+resolute",
     "gnome-shell": "50.1-0ubuntu1.2",
     "gnome-settings-daemon": "50.0-1ubuntu1",
+    "malcontent": "0.14.0-0ubuntu1.2",
     "mutter-common": "50.1-0ubuntu2.2",
     "polkitd": "127-2ubuntu1.1",
     "spice-vdagent": "0.23.0-1",
@@ -90,6 +92,8 @@ class JournalPolicyShapeTests(unittest.TestCase):
                 "gnome50-sharing-closed-dbus",
                 "gnome50-transient-stack-position",
                 "ding-gtk422-transient-a11y-toplevel",
+                "ding-gtk3-accent-switch-atk-null-state",
+                "malcontent-timerd-same-second-span-null",
                 "gnome50-hidden-dash-null-icon",
                 "gnome50-super-i-hidden-dash-null-icon",
                 "spice-vdagent-tty-switch-no-active-session",
@@ -103,7 +107,9 @@ class JournalPolicyShapeTests(unittest.TestCase):
                 "gnome-settings-daemon",
                 "gnome-shell",
                 "gnome-shell-extension-desktop-icons-ng-anduinos",
+                "gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos",
                 "libpam-gnome-keyring",
+                "malcontent",
                 "mutter-common",
                 "polkitd",
                 "spice-vdagent",
@@ -120,6 +126,8 @@ class JournalPolicyShapeTests(unittest.TestCase):
             self.assertGreater(len(item.reason), 40)
             expected_budget = {
                 "spice-vdagent-tty-switch-no-active-session": 16,
+                "ding-gtk3-accent-switch-atk-null-state": 8,
+                "malcontent-timerd-same-second-span-null": 6,
                 "gnome50-sharing-closed-dbus": 2,
             }.get(item.id, 1)
             self.assertEqual(expected_budget, item.max_occurrences)
@@ -318,6 +326,82 @@ class JournalClassificationTests(unittest.TestCase):
             (subject,), scenario(), VERSIONS, action_scope="shell-panel-remove"
         )
         self.assertFalse(rejected.passed)
+
+    def test_malcontent_same_second_span_null_is_exact_version_and_budgeted(self):
+        component = (
+            "malcontent-timerd|malcontent-time|"
+            "malcontent-timerd.service|/usr/libexec/malcontent-timerd"
+        )
+        messages = (
+            "mct_time_span_new: assertion 'start_time_secs < end_time_secs' failed",
+            "mct_time_span_copy: assertion 'self != NULL' failed",
+            "mct_time_span_get_start_time_secs: assertion 'self != NULL' failed",
+            "mct_time_span_get_end_time_secs: assertion 'self != NULL' failed",
+            "mct_time_span_free: assertion 'self != NULL' failed",
+            "mct_time_span_free: assertion 'self != NULL' failed",
+        )
+        items = tuple(
+            entry(msg, component, priority=4, cursor=f"mct-{idx}")
+            for idx, msg in enumerate(messages)
+        )
+        accepted = self.policy.classify(items, scenario(), VERSIONS)
+        self.assertTrue(accepted.passed)
+        self.assertEqual(6, len(accepted.known_diagnostics))
+        self.assertTrue(
+            all(
+                finding.rule_id == "malcontent-timerd-same-second-span-null"
+                for finding in accepted.known_diagnostics
+            )
+        )
+        for test_scenario, test_versions, test_items in (
+            (scenario(automatic_login=False), VERSIONS, items[:1]),
+            (scenario(), dict(VERSIONS, malcontent="0.14.0-0ubuntu1.3"), items[:1]),
+            (scenario(), VERSIONS, items + (entry(messages[-1], component, cursor="mct-7"),)),
+            (scenario(), VERSIONS, (entry("mct_other: assertion 'x != NULL' failed", component),)),
+        ):
+            with self.subTest(items=len(test_items), versions=test_versions["malcontent"]):
+                self.assertFalse(
+                    self.policy.classify(test_items, test_scenario, test_versions).passed
+                )
+
+    def test_ding_gtk3_accent_switch_atk_burst_is_resolute_gtk3_only_and_budgeted(self):
+        component = "gnome-shell|user@1000.service|org.gnome.Shell@user.service|/usr/bin/gnome-shell"
+        atk = "DING: (gjs:2313): Atk-CRITICAL **: 13:15:43.477: atk_state_set_contains_state: assertion 'ATK_IS_STATE_SET (set)' failed"
+        unref = "DING: (gjs:2313): GLib-GObject-CRITICAL **: 13:15:43.477: g_object_unref: assertion 'G_IS_OBJECT (object)' failed"
+        items = tuple(
+            entry(msg, component, priority=6, cursor=f"ding-{idx}", scope="user")
+            for idx, msg in enumerate((atk, atk, atk, unref, atk, atk, atk, unref))
+        )
+        for scope in ("", "installed-desktop-contracts"):
+            verdict = self.policy.classify(items, scenario(), VERSIONS, action_scope=scope)
+            self.assertTrue(verdict.passed)
+            self.assertEqual(8, len(verdict.known_diagnostics))
+            self.assertTrue(
+                all(
+                    finding.rule_id == "ding-gtk3-accent-switch-atk-null-state"
+                    for finding in verdict.known_diagnostics
+                )
+            )
+        # Must NOT apply on Stonking/GTK4 (missing gtk-3 package) or over budget or other errors.
+        stonking_versions = {
+            k: v
+            for k, v in VERSIONS.items()
+            if k != "gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos"
+        }
+        for test_scenario, test_versions, test_items in (
+            (scenario(desktop_contracts=False), VERSIONS, items[:1]),
+            (scenario(), stonking_versions, items[:1]),
+            (
+                scenario(),
+                dict(VERSIONS, **{"gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos": "2.1.2-1+resolute"}),
+                items[:1],
+            ),
+            (scenario(), VERSIONS, items + (entry(unref, component, priority=6, cursor="ding-9", scope="user"),)),
+        ):
+            with self.subTest(items=len(test_items), has_gtk3="gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos" in test_versions):
+                self.assertFalse(
+                    self.policy.classify(test_items, test_scenario, test_versions).passed
+                )
 
     def test_known_diagnostic_expires_when_package_version_changes(self):
         item = entry(
