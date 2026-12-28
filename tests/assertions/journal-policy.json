@@ -132,6 +132,33 @@
       "reason": "DING on GTK 4.22 can emit this one transient accessibility assertion while closing or replacing a GTK popover. The same diagnostic was observed with DING 97; its desktop context menu and Open in Terminal were verified on the host. Separate ISO UI checks require DING to remain alive and verify icons, background actions, desktop shortcuts, extension state, and GNOME Shell health."
     },
     {
+      "id": "ding-gtk3-accent-switch-atk-null-state",
+      "component_regex": "(^|/)gnome-shell($|[|/])",
+      "message_regex": "^DING: \\(gjs:[0-9]+\\): (?:Atk-CRITICAL \\*\\*: [0-9:.]+: atk_state_set_contains_state: assertion 'ATK_IS_STATE_SET \\(set\\)' failed|GLib-GObject-CRITICAL \\*\\*: [0-9:.]+: g_object_unref: assertion 'G_IS_OBJECT \\(object\\)' failed)$",
+      "conditions": {
+        "desktop_contracts": true
+      },
+      "max_occurrences": 8,
+      "package": "gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos",
+      "version_glob": "2.1.1-1+resolute",
+      "owner": "GNOME Desktop Icons NG (GTK3) / ATK",
+      "reason": "On AnduinOS 2.0 (Resolute), GTK3 DING can emit two bursts of three Atk-CRITICAL atk_state_set_contains_state and one g_object_unref assertions when theme.cursor-user-session rapidly switches accent-color right before AT-SPI scans desktop icons. Verified identical on 2.0.8 AMD64 and ARM64 while DING stays alive and functional; does not occur on GTK4 DING in 2.1.2 (Stonking). Separate checks still require DING's live gjs process, desktop shortcuts, icons, and GNOME Shell health. Recheck on the next GTK3 DING update."
+    },
+    {
+      "id": "malcontent-timerd-same-second-span-null",
+      "component_regex": "^malcontent-timerd\\|malcontent-time\\|malcontent-timerd\\.service(?:\\|/usr/libexec/malcontent-timerd)?$",
+      "message_regex": "^(?:mct_time_span_new: assertion 'start_time_secs < end_time_secs' failed|mct_time_span_(?:copy|get_start_time_secs|get_end_time_secs|free): assertion 'self != NULL' failed)$",
+      "conditions": {
+        "automatic_login": true,
+        "desktop_contracts": true
+      },
+      "max_occurrences": 6,
+      "package": "malcontent",
+      "version_glob": "0.14.0-0ubuntu1.2",
+      "owner": "Ubuntu / malcontent",
+      "reason": "Ubuntu 26.04 malcontent-timerd 0.14.0-0ubuntu1.2 can observe equal start/end timestamps during rapid automatic-login startup, returning NULL from mct_time_span_new and emitting five follow-up NULL-span assertions (copy, get_start, get_end, and two frees). Verified identical across 2.0.8 AMD64/ARM64 and existing 2.0.7 installations, and fixed upstream in Ubuntu 26.10 (2.1.2). Separate checks still require zero failed systemd units and a healthy GNOME Shell desktop. Recheck this exact-version rule on the next malcontent update."
+    },
+    {
       "id": "gnome50-hidden-dash-null-icon",
       "component_regex": "(^|/)gnome-shell($|[|/])",
       "message_regex": "^JS ERROR: TypeError: can't access property \"ensure_style\", firstIcon\\.icon is null\\n_adjustIconSize@resource:///org/gnome/shell/ui/dash\\.js:[0-9]+:[0-9]+\\n_redisplay@resource:///org/gnome/shell/ui/dash\\.js:[0-9]+:[0-9]+\\n_runDeferredWork@resource:///org/gnome/shell/ui/main\\.js:[0-9]+:[0-9]+\\n_runAllDeferredWork@resource:///org/gnome/shell/ui/main\\.js:[0-9]+:[0-9]+\\nqueueDeferredWork/_deferredTimeoutId<@resource:///org/gnome/shell/ui/main\\.js:[0-9]+:[0-9]+\\n_init/this\\.timeout_add_seconds_once/id<@resource:///org/gnome/gjs/modules/core/overrides/GLib\\.js:[0-9]+:[0-9]+\\n@resource:///org/gnome/shell/ui/init\\.js:[0-9]+:[0-9]+$",
