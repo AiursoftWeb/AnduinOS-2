@@ -140,7 +140,7 @@
       },
       "max_occurrences": 8,
       "package": "gnome-shell-extension-desktop-icons-ng-gtk-3-anduinos",
-      "version_glob": "2.1.1-1+resolute",
+      "version_glob": "2.1.2-0+resolute",
       "owner": "GNOME Desktop Icons NG (GTK3) / ATK",
       "reason": "On AnduinOS 2.0 (Resolute), GTK3 DING can emit two bursts of three Atk-CRITICAL atk_state_set_contains_state and one g_object_unref assertions when theme.cursor-user-session rapidly switches accent-color right before AT-SPI scans desktop icons. Verified identical on 2.0.8 AMD64 and ARM64 while DING stays alive and functional; does not occur on GTK4 DING in 2.1.2 (Stonking). Separate checks still require DING's live gjs process, desktop shortcuts, icons, and GNOME Shell health. Recheck on the next GTK3 DING update."
     },
