@@ -15,7 +15,7 @@
 
 **AnduinOS 2** is the declarative live and installation ISO build system for AnduinOS — a desktop Linux distribution built on an Ubuntu LTS base.
 
-Every layer of the distribution is open-source, from image assembly to Debian packaging and repository tooling. For the legacy 1.x line, see [AnduinOS 1](https://github.com/Anduin2017/AnduinOS).
+AnduinOS's own engineering layers are open-source, from image assembly to Debian packaging and repository tooling (assembled images also include Ubuntu base packages and redistributable binary hardware firmware under their respective licenses). For the legacy 1.x line, see [AnduinOS 1](https://github.com/Anduin2017/AnduinOS).
 
 ## Overview
 
@@ -167,9 +167,7 @@ We're also interested in your feedback on the future of this project. You can su
 
 ## License
 
-This project is licensed under the GNU General Public License. See
+The build scripts and configuration in this repository are licensed under the GNU General Public License. See
 [LICENSE](LICENSE) for the complete license text.
 
-The open-source software included in AnduinOS is distributed in the hope that
-it will be useful, but without any warranty. See [OSS.md](OSS.md) for the
-open-source software inventory.
+Assembled images combine Ubuntu packages (including `main`, `restricted`, `universe`, and `multiverse` components), third-party software, and redistributable binary hardware firmware, each governed by its own license and distributed without any warranty. See [OSS.md](OSS.md) for the third-party software and firmware inventory.
