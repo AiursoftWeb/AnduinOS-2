@@ -544,17 +544,19 @@ Our [package sources and build recipes](https://github.com/AiursoftWeb/AnduinOS-
 
 See our [privacy statement](https://www.anduinos.com/privacy.html) for the distinction between operating-system telemetry, website logs, and third-party network services.
 
-## Please verify the checksum!!!
+## Verify image integrity
 
-To verify the integrity of the image, you can calculate the md5sum of the image and compare it with the value in the file \`md5sum.txt\`.
-
-To do this, run the following command in the terminal:
+Verify the downloaded \`.iso\` against the \`.sha256\` file from the download page:
 
 \`\`\`bash
-md5sum -c md5sum.txt | grep -v 'OK'
+sha256sum -c <file>.iso.sha256
 \`\`\`
 
-No output indicates that the image is correct.
+To check mounted media files for read errors (excludes boot images and \`isolinux/grub.cfg\`):
+
+\`\`\`bash
+md5sum -c --quiet md5sum.txt
+\`\`\`
 
 ## How to use
 
