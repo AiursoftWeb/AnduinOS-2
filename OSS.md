@@ -1,8 +1,8 @@
-# AnduinOS — Third-Party Open Source Software
+# AnduinOS — Third-Party Software & Firmware Inventory
 
-This document lists the open source projects that AnduinOS incorporates, derives from, or depends upon. Each entry includes the upstream project name, its primary website or repository, and the license under which it is distributed (where known).
+This document lists the third-party open-source projects and redistributable binary hardware firmware that AnduinOS incorporates, derives from, or depends upon. Each entry includes the upstream project name, its primary website or repository, and the license under which it is distributed (where known).
 
-> **Note:** License identifiers follow the [SPDX](https://spdx.org/licenses/) convention. "Various" means the project bundles components under more than one license — consult the upstream source for details.
+> **Note:** License identifiers follow the [SPDX](https://spdx.org/licenses/) convention. "Various" means the project bundles components under more than one license — consult the upstream source for details. Hardware firmware entries (such as `linux-firmware` and Intel-signed SOF binaries) are redistributable binary firmware governed by their own vendor terms rather than open-source licenses.
 
 ---
 
@@ -12,7 +12,7 @@ This document lists the open source projects that AnduinOS incorporates, derives
 |---------|----------------------|---------|
 | **Linux Kernel** | [kernel.org](https://www.kernel.org/) | GPL-2.0-only |
 | **Debian** | [debian.org](https://www.debian.org/) | Various (DFSG-free) |
-| **Ubuntu** | [ubuntu.com](https://ubuntu.com/) | Various (DFSG-free) |
+| **Ubuntu** | [ubuntu.com](https://ubuntu.com/) | Various (free and non-free; main, restricted, universe, multiverse) |
 
 ---
 
@@ -124,7 +124,7 @@ This document lists the open source projects that AnduinOS incorporates, derives
 | **WirePlumber** | [pipewire.pages.freedesktop.org/wireplumber](https://pipewire.pages.freedesktop.org/wireplumber/) | MIT |
 | **ALSA** | [alsa-project.org](https://alsa-project.org/) | GPL-2.0-or-later / LGPL-2.1-or-later |
 | **ALSA UCM Conf** | [github.com/alsa-project/alsa-ucm-conf](https://github.com/alsa-project/alsa-ucm-conf) | BSD-3-Clause |
-| **Sound Open Firmware (SOF)** | [github.com/thesofproject/sof-bin](https://github.com/thesofproject/sof-bin) | BSD-3-Clause / MIT |
+| **Sound Open Firmware (SOF)** | [github.com/thesofproject/sof-bin](https://github.com/thesofproject/sof-bin) | Various (BSD-3-Clause / MIT + redistributable binary firmware) |
 | **GStreamer** | [gstreamer.freedesktop.org](https://gstreamer.freedesktop.org/) | LGPL-2.1-or-later |
 | **espeak-ng** | [github.com/espeak-ng/espeak-ng](https://github.com/espeak-ng/espeak-ng) | GPL-3.0-or-later |
 | **Speech Dispatcher** | [github.com/brailcom/speechd](https://github.com/brailcom/speechd) | GPL-2.0-or-later |
@@ -493,7 +493,7 @@ These video and audio codec libraries power media playback through GStreamer and
 | **cryptsetup** (LUKS) | [gitlab.com/cryptsetup/cryptsetup](https://gitlab.com/cryptsetup/cryptsetup) | GPL-2.0-or-later |
 | **LVM2** (Logical Volume Manager) | [sourceware.org/lvm2](https://sourceware.org/lvm2/) | GPL-2.0-or-later |
 | **btrfs-progs** | [btrfs.wiki.kernel.org](https://btrfs.wiki.kernel.org/) | GPL-2.0-or-later |
-| **linux-firmware** | [git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) | Various |
+| **linux-firmware** | [git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git) | Various (redistributable binary hardware firmware, mostly proprietary) |
 | **bubblewrap** | [github.com/containers/bubblewrap](https://github.com/containers/bubblewrap) | LGPL-2.0-or-later |
 | **ostree** | [github.com/ostreedev/ostree](https://github.com/ostreedev/ostree) | LGPL-2.0-or-later |
 | **libmbim** / **libqmi** (mobile broadband) | [freedesktop.org/wiki/Software/libmbim](https://www.freedesktop.org/wiki/Software/libmbim/) | LGPL-2.1-or-later |
