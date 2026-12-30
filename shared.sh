@@ -48,7 +48,7 @@ function wait_network() {
     local wget_opts=(--spider -q --timeout=5 --tries=1)
 
     until wget "${wget_opts[@]}" https://github.com; do
-        echo "Waiting for network (https://github.com) ... ETA: 25s"
+        echo "Waiting for network (https://github.com) ..."
         sleep 1
     done
 

@@ -560,7 +560,7 @@ md5sum -c --quiet md5sum.txt
 
 ## How to use
 
-Press F12 to enter the boot menu when you start your computer. Select the USB drive to boot from.
+Open your computer's boot menu (commonly F12, F11, F8, or Esc depending on the manufacturer) when starting up, then select the USB drive to boot from.
 
 ## More information
 

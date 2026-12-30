@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_DIR="${1:-/home/cici/real-windows-e2e-harness}"
+OUT_DIR="${1:-${HOME}/real-windows-e2e-harness}"
 WIN_ISO="${2:-$OUT_DIR/win10-eval.iso}"
 DISK_SIZE="${DISK_SIZE:-120G}"
 OVMF_CODE="${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"

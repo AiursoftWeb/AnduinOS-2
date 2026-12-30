@@ -13,7 +13,7 @@ using a read-only compressed `qcow2` golden base image and 0.1-second copy-on-wr
 ## One-time Golden Image Creation (on test workstation)
 
 ```bash
-./build-golden-image.sh /home/cici/real-windows-e2e-harness /path/to/win10-eval.iso
+./build-golden-image.sh ~/real-windows-e2e-harness /path/to/win10-eval.iso
 ```
 
 Produces read-only (`0444`):
@@ -24,7 +24,7 @@ Produces read-only (`0444`):
 
 ```bash
 python3 run-e2e.py \
-  --iso /home/cici/Downloads/AnduinOS-2.0.7-amd64.iso \
+  --iso /path/to/AnduinOS-2.0.7-amd64.iso \
   --deb /path/to/anduinos-installer-beta.deb
 ```
 
