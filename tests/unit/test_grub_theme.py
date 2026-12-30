@@ -164,8 +164,11 @@ class HyperfluentVisualTests(unittest.TestCase):
         entries = _parse_live_entries(content)
         self.assertEqual(29, len(entries))
         croatian = next(entry for entry in entries if entry.locale == "hr_HR.UTF-8")
-        self.assertEqual(("Hrvatski", "Europe/Zagreb", "hr"),
+        self.assertEqual(("Croatian", "Europe/Zagreb", "hr"),
                          (croatian.name, croatian.timezone, croatian.keyboard))
+        ukrainian = next(entry for entry in entries if entry.locale == "uk_UA.UTF-8")
+        self.assertEqual(("Ukrainian", "Europe/Kyiv", "ua"),
+                         (ukrainian.name, ukrainian.timezone, ukrainian.keyboard))
         self.assertEqual(
             "AnduinOS To Go (Persistent on USB)",
             _parse_persistent_entry(content).name,

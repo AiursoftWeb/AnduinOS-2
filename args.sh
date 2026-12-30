@@ -85,12 +85,12 @@ pl_PL|Polish|Europe/Warsaw|pl
 tr_TR|Turkish|Europe/Istanbul|tr
 ro_RO|Romanian|Europe/Bucharest|ro
 da_DK|Danish|Europe/Copenhagen|dk
-uk_UA|Ukrainian|Europe/Kiev|ua
+uk_UA|Ukrainian|Europe/Kyiv|ua
 id_ID|Indonesian|Asia/Jakarta|id
 fi_FI|Finnish|Europe/Helsinki|fi
 hi_IN|Hindi|Asia/Kolkata|us
 el_GR|Greek|Europe/Athens|gr
-hr_HR|Hrvatski|Europe/Zagreb|hr
+hr_HR|Croatian|Europe/Zagreb|hr
 "
 
 #==========================
