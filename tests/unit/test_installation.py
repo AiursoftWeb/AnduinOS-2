@@ -1830,7 +1830,8 @@ runuser() {{ printf '0\\n'; }}
         self.assertEqual(29, len(rows))
         self.assertTrue(all(len(row) == 4 and all(row) for row in rows))
         by_locale = {row[0]: tuple(row[1:]) for row in rows}
-        self.assertEqual(("Hrvatski", "Europe/Zagreb", "hr"), by_locale["hr_HR"])
+        self.assertEqual(("Croatian", "Europe/Zagreb", "hr"), by_locale["hr_HR"])
+        self.assertEqual(("Ukrainian", "Europe/Kyiv", "ua"), by_locale["uk_UA"])
         packs = subprocess.check_output(
             ("bash", "-c", 'source ./args.sh; printf "%s" "$LANGUAGE_PACKS"'),
             cwd=ROOT.parent,
