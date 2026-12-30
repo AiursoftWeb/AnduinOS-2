@@ -38,6 +38,7 @@ This document lists the third-party open-source projects and redistributable bin
 | **Xwayland** | [wayland.freedesktop.org/xserver.html](https://wayland.freedesktop.org/xserver.html) | MIT |
 | **Mesa** | [mesa3d.org](https://www.mesa3d.org/) | MIT |
 | **Plymouth** | [gitlab.freedesktop.org/plymouth/plymouth](https://gitlab.freedesktop.org/plymouth/plymouth) | GPL-2.0-or-later |
+| **LVGL** (offline recovery UI) | [github.com/lvgl/lvgl](https://github.com/lvgl/lvgl) | MIT |
 | **Vulkan Loader / Headers** | [github.com/KhronosGroup/Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | Apache-2.0 |
 
 ---
@@ -88,9 +89,8 @@ This document lists the third-party open-source projects and redistributable bin
 | **File Roller** (archive manager) | [gitlab.gnome.org/GNOME/file-roller](https://gitlab.gnome.org/GNOME/file-roller) | GPL-2.0-or-later |
 | **GNOME Snapshot** (camera) | [gitlab.gnome.org/GNOME/snapshot](https://gitlab.gnome.org/GNOME/snapshot) | GPL-3.0-or-later |
 | **GNOME System Monitor** | [gitlab.gnome.org/GNOME/gnome-system-monitor](https://gitlab.gnome.org/GNOME/gnome-system-monitor) | GPL-2.0-or-later |
-| **Evince** / **Papers** (document viewer) | [gitlab.gnome.org/GNOME/evince](https://gitlab.gnome.org/GNOME/evince) | GPL-2.0-or-later |
+| **Papers** (document viewer) | [gitlab.gnome.org/GNOME/papers](https://gitlab.gnome.org/GNOME/papers) | GPL-2.0-or-later |
 | **Loupe** (image viewer) | [gitlab.gnome.org/GNOME/loupe](https://gitlab.gnome.org/GNOME/loupe) | GPL-3.0-or-later |
-| **Eye of GNOME** (EOG) | [gitlab.gnome.org/GNOME/eog](https://gitlab.gnome.org/GNOME/eog) | GPL-2.0-or-later |
 | **GNOME Software** | [gitlab.gnome.org/GNOME/gnome-software](https://gitlab.gnome.org/GNOME/gnome-software) | GPL-2.0-or-later |
 | **Geary** (email) | [gitlab.gnome.org/GNOME/geary](https://gitlab.gnome.org/GNOME/geary) | LGPL-2.1-or-later |
 | **GNOME Connections** | [gitlab.gnome.org/GNOME/connections](https://gitlab.gnome.org/GNOME/connections) | GPL-3.0-or-later |
@@ -105,8 +105,7 @@ This document lists the third-party open-source projects and redistributable bin
 | **Mozilla Firefox** | [mozilla.org/firefox](https://www.mozilla.org/firefox/) | MPL-2.0 |
 | **Celluloid** (video player) | [github.com/celluloid-player/celluloid](https://github.com/celluloid-player/celluloid) | GPL-3.0-or-later |
 | **Amberol** (music player) | [gitlab.gnome.org/World/amberol](https://gitlab.gnome.org/World/amberol) | GPL-3.0-or-later |
-| **Totem** (video player) | [gitlab.gnome.org/GNOME/totem](https://gitlab.gnome.org/GNOME/totem) | GPL-2.0-or-later |
-| **Transmission** (BitTorrent client) | [transmissionbt.com](https://transmissionbt.com/) | GPL-2.0-only / GPL-3.0-only |
+| **Waypoint** (AnduinOS installer) | [github.com/AiursoftWeb/AnduinOS-Packages](https://github.com/AiursoftWeb/AnduinOS-Packages) | GPL-3.0-or-later |
 | **Remmina** (remote desktop) | [remmina.org](https://remmina.org/) | GPL-2.0-or-later |
 | **Ptyxis** (terminal) | [gitlab.gnome.org/chergert/ptyxis](https://gitlab.gnome.org/chergert/ptyxis) | GPL-3.0-or-later |
 | **Impression** (2.1.0 USB image writer) | [Source package impression 3.7.0-3](https://launchpad.net/ubuntu/+source/impression/3.7.0-3) | GPL-3.0-only, GPL-3.0-or-later, and CC-BY-SA-4.0 (AppStream metadata) |
@@ -273,7 +272,7 @@ Extensions are fetched from [extensions.gnome.org](https://extensions.gnome.org/
 | **file** | [darwinsys.com/file](https://www.darwinsys.com/file/) | BSD-2-Clause |
 | **kmod** | [git.kernel.org/pub/scm/utils/kernel/kmod](https://git.kernel.org/pub/scm/utils/kernel/kmod/) | GPL-2.0-or-later |
 | **iputils** | [github.com/iputils/iputils](https://github.com/iputils/iputils) | BSD-3-Clause / GPL-2.0-or-later |
-| **cron** (cronie) | [github.com/cronie-crond/cronie](https://github.com/cronie-crond/cronie) | ISC |
+| **cron** (Vixie cron) | [salsa.debian.org/debian/cron](https://salsa.debian.org/debian/cron) | ISC / GPL-2.0-or-later |
 | **logrotate** | [github.com/logrotate/logrotate](https://github.com/logrotate/logrotate) | GPL-2.0-or-later |
 | **D-Bus** | [freedesktop.org/wiki/Software/dbus](https://www.freedesktop.org/wiki/Software/dbus/) | AFL-2.1 / GPL-2.0-or-later |
 | **D-Bus Broker** (2.1.0) | [github.com/bus1/dbus-broker v37](https://github.com/bus1/dbus-broker/tree/v37) | Apache-2.0 (upstream v37, with component notices in the package copyright) |

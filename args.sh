@@ -99,13 +99,9 @@ hr_HR|Croatian|Europe/Zagreb|hr
 
 # This is the target Ubuntu version code name for the build.
 # It should match the Ubuntu version you are building against.
-# For example, if you are building against Ubuntu 22.04 LTS, this should be "jammy".
-# If you are building against Ubuntu 24.04 LTS, this should be "noble".
-# If you are building against Ubuntu 24.10, this should be "oracular".
-# If you are building against Ubuntu 25.04, this should be "plucky".
-# If you are building against Ubuntu 25.10, this should be "questing".
-# If you are building against Ubuntu 26.04, this should be "resolute".
-# Can be: jammy noble oracular plucky questing resolute
+# For example, if you are building against Ubuntu 26.04 LTS, this should be "resolute".
+# If you are building against Ubuntu 26.10, this should be "stonking".
+# Supported suites: resolute stonking
 export TARGET_UBUNTU_VERSION="resolute"
 
 # This is the apt source for both the build process and the live system.
