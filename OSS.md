@@ -105,7 +105,7 @@ This document lists the third-party open-source projects and redistributable bin
 | **Mozilla Firefox** | [mozilla.org/firefox](https://www.mozilla.org/firefox/) | MPL-2.0 |
 | **Celluloid** (video player) | [github.com/celluloid-player/celluloid](https://github.com/celluloid-player/celluloid) | GPL-3.0-or-later |
 | **Amberol** (music player) | [gitlab.gnome.org/World/amberol](https://gitlab.gnome.org/World/amberol) | GPL-3.0-or-later |
-| **Waypoint** (AnduinOS installer) | [github.com/AiursoftWeb/AnduinOS-Packages](https://github.com/AiursoftWeb/AnduinOS-Packages) | GPL-3.0-or-later |
+| **Waypoint** (upstream Btrfs snapshot manager basis for `anduinos-btrfs-snapshots-manager`) | [github.com/AiursoftWeb/AnduinOS-Packages](https://github.com/AiursoftWeb/AnduinOS-Packages) (`anduinos-btrfs-snapshots-manager/LICENSE.upstream-MIT`) | MIT |
 | **Remmina** (remote desktop) | [remmina.org](https://remmina.org/) | GPL-2.0-or-later |
 | **Ptyxis** (terminal) | [gitlab.gnome.org/chergert/ptyxis](https://gitlab.gnome.org/chergert/ptyxis) | GPL-3.0-or-later |
 | **Impression** (2.1.0 USB image writer) | [Source package impression 3.7.0-3](https://launchpad.net/ubuntu/+source/impression/3.7.0-3) | GPL-3.0-only, GPL-3.0-or-later, and CC-BY-SA-4.0 (AppStream metadata) |
