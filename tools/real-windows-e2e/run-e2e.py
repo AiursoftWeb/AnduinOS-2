@@ -19,7 +19,7 @@ from pathlib import Path
 
 from qmp import QmpClient
 
-DEFAULT_HARNESS_DIR = Path("/home/cici/real-windows-e2e-harness")
+DEFAULT_HARNESS_DIR = Path.home() / "real-windows-e2e-harness"
 OVMF_CODE = Path("/usr/share/OVMF/OVMF_CODE_4M.fd")
 
 
