@@ -269,10 +269,9 @@ function export_anduinos_payload() {
     judge "Copy kernel files"
 
     # generate manifest
-    print_ok "Generating manifest for filesystem..."
+    print_ok "Generating manifest for filesystem ($TARGET_ARCH)..."
     sudo chroot new_building_os dpkg-query -W --showformat='${Package} ${Version}\n' | sudo tee image/LiveOS/filesystem.manifest >/dev/null 2>&1
-    judge "Generate manifest for filesystem"
-    judge "Generate manifest for filesystem-desktop"
+    judge "Generate manifest for filesystem ($TARGET_ARCH)"
 
     print_ok "Compressing the single root filesystem as /LiveOS/rootfs.squashfs..."
     # Keep SquashFS + ZSTD level 19 + 1 MiB blocks (benchmarked 2026-12):

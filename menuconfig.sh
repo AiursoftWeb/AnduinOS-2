@@ -75,7 +75,7 @@ edit_os() {
             "back"      "< Back"
         case "$result" in
             codename)
-                inputbox "Ubuntu Codename" "Release codename (jammy/noble/oracular/plucky/questing/resolute):" "$(get TARGET_UBUNTU_VERSION)" || continue
+                inputbox "Ubuntu Codename" "Release codename (resolute/stonking):" "$(get TARGET_UBUNTU_VERSION)" || continue
                 set_val TARGET_UBUNTU_VERSION "$result" ;;
             name)
                 inputbox "OS Short Name" "Lowercase, no spaces/special chars:" "$(get TARGET_NAME)" || continue
