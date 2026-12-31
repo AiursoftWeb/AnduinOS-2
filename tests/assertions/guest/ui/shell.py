@@ -4,7 +4,13 @@ from .core import *  # noqa: F403
 from .shell_common import *  # noqa: F403
 
 
-def _open_arcmenu_search(value: str, request: str) -> tuple[object, object, object]:
+def _open_arcmenu_search(
+    value: str,
+    request: str,
+    *,
+    query: str | None = None,
+) -> tuple[object, object, object]:
+    search_query = query if query is not None else value
     _open_arcmenu(f"{request}-open")
     event("qmp-text", request=f"{request}-text")
     deadline = time.monotonic() + 90
@@ -66,7 +72,7 @@ def _open_arcmenu_search(value: str, request: str) -> tuple[object, object, obje
                             )
                     event(
                         "search-focus-diagnostic",
-                        query=value,
+                        query=search_query,
                         candidates=diagnostic,
                     )
                     focus_diagnostic_emitted = True
@@ -101,7 +107,7 @@ def _open_arcmenu_search(value: str, request: str) -> tuple[object, object, obje
                 continue
             event(
                 "start-search-result",
-                query=value,
+                query=search_query,
                 accessible_name=name(semantic),
                 role=role(target),
                 application=owning_application(target),
@@ -109,7 +115,7 @@ def _open_arcmenu_search(value: str, request: str) -> tuple[object, object, obje
             )
             event(
                 "search-entry-focus",
-                query=value,
+                query=search_query,
                 accessible_name=name(search_entry),
                 accessible_text=accessible_text(search_entry),
                 role=role(search_entry),
@@ -753,17 +759,35 @@ def exercise_desktop_shortcut(evidence: Path) -> None:
     )
 
 
-def exercise_store_search(evidence: Path, app_name: str) -> None:
+_STORE_APP_TOKENS = (
+    "gnome-software",
+    "software",
+    "软件",
+    "anduinos-app-center",
+    "com.anduinos.appcenter",
+    "app center",
+    "app-center",
+    "应用中心",
+)
+
+
+def exercise_store_search(
+    evidence: Path,
+    app_name: str,
+    *,
+    query: str | None = None,
+) -> None:
     dismiss_initial_setup()
     semantic, target, _search_entry = _open_arcmenu_search(
         app_name,
         "store-search",
+        query=query,
     )
     result_name = name(semantic)
     result_role = role(target)
     event("qmp-key", request="store-result-activate", key="ret")
-    # A pre-running GNOME Software process can register its windows slowly
-    # under load; re-scan for app-owned nodes and retry the activation once.
+    # A pre-running store process can register its windows slowly under load;
+    # re-scan for app-owned nodes and retry the activation once.
     software_application = ""
     app_nodes: list[object] = []
     deadline = time.monotonic() + 240
@@ -775,7 +799,7 @@ def exercise_store_search(evidence: Path, app_name: str) -> None:
             if app_name.casefold() in name(item).casefold()
             and any(
                 token in owning_application(item).casefold()
-                for token in ("gnome-software", "software", "软件")
+                for token in _STORE_APP_TOKENS
             )
         ]
         if app_nodes:
@@ -785,7 +809,7 @@ def exercise_store_search(evidence: Path, app_name: str) -> None:
             for application in [name(item) for item in children(desktop())]:
                 if any(
                     value.casefold() in application.casefold()
-                    for value in ("gnome-software", "software", "软件")
+                    for value in _STORE_APP_TOKENS
                 ):
                     software_application = application
         if not retried and time.monotonic() > deadline - 120:
@@ -795,7 +819,7 @@ def exercise_store_search(evidence: Path, app_name: str) -> None:
         time.sleep(0.5)
     if not app_nodes:
         dump_accessibility(evidence / "store-search-missing.txt")
-        raise UiFailure(f"GNOME Software did not open a {app_name} details page")
+        raise UiFailure(f"Store application did not open a {app_name} details page")
     event(
         "store-result-activated",
         accessible_name=result_name,

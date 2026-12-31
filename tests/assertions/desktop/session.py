@@ -1084,6 +1084,7 @@ _FIRST_PARTY_GUI_APP_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("ufwall-gtk", "ufwall-gtk", True),
     ("yubikey-manager", "anduinos-yubikey-manager", True),
     ("torrent-client", "anduinos-torrent-client", False),
+    ("app-center", "anduinos-app-center", False),
 )
 _REQUIRED_FIRST_PARTY_GUI_APPS = frozenset(
     app_id for app_id, _command, required in _FIRST_PARTY_GUI_APP_SPECS if required

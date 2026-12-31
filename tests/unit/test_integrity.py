@@ -364,6 +364,21 @@ test \"$value\" = 'nested quotes'
         self.assertIn("enrich_graphics_diagnostics", nvidia_script)
         self.assertIn("secure-boot-blocked", nvidia_script)
         self.assertIn("Switch to Open Source", nvidia_script)
+        sw_render_script = scripts["desktop.driver-center-software-rendering"]
+        self.assertIn("detect_software_rendering", sw_render_script)
+        self.assertIn("systemd-detect-virt", sw_render_script)
+        self.assertIn("llvmpipe", sw_render_script)
+        self.assertIn("eglinfo", sw_render_script)
+        self.assertIn("Graphics acceleration unavailable", sw_render_script)
+        self.assertIn("driver-center-software-rendering=passed", sw_render_script)
+        app_center_script = scripts["desktop.app-center-search-provider"]
+        self.assertIn("com.anduinos.AppCenter.SearchProvider", app_center_script)
+        self.assertIn("com.anduinos.AppCenter.search-provider.ini", app_center_script)
+        self.assertIn("org.gnome.Boxes", app_center_script)
+        self.assertIn("GNOME Boxes", app_center_script)
+        self.assertIn("gi.repository.Gtk", app_center_script)
+        self.assertIn("org.gnome.Software-search-provider.ini", app_center_script)
+        self.assertIn("transition-compat=yes", app_center_script)
         unattended_script = scripts["apt.unattended-upgrades-policy"]
         self.assertIn("/etc/apt/apt.conf.d/52anduinos-unattended-upgrades", unattended_script)
         self.assertIn("-updates", unattended_script)

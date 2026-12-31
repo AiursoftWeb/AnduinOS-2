@@ -23,6 +23,10 @@ REPAIR_ACTIONS = (
     "Restart to Enroll Certificate", "Check Before Enabling Secure Boot",
     "Firmware Help", "Boot Recovery Help",
 )
+VM_FORBIDDEN_WARNINGS = (
+    "Software rendering",
+    "Graphics acceleration unavailable",
+)
 
 
 def validate_status(payload):
@@ -44,7 +48,7 @@ def validate_status(payload):
         raise ValueError("AnduinOS GRUB is not signed, enrolled and deployed")
 
 
-def validate_ui(names, translate=lambda value: value):
+def validate_ui(names, translate=lambda value: value, *, vm_exempt=True):
     """Semantic health contract; screenshot accompanies it, not pixel matching."""
     required = {translate(text) for pair in ROW_STATES for text in pair}
     # The same check also runs in online installations which may have modules.
@@ -55,8 +59,17 @@ def validate_ui(names, translate=lambda value: value):
                     ("AnduinOS Bootloader", "AnduinOS GRUB is signed, trusted and deployed."))
     missing = required - names
     actions = {translate(text) for text in REPAIR_ACTIONS} & names
-    if missing or actions:
-        raise ValueError(f"Missing healthy states: {sorted(missing)}; unexpected actions: {sorted(actions)}")
+    sw_warnings = (
+        {translate(text) for text in VM_FORBIDDEN_WARNINGS} & names
+        if vm_exempt
+        else set()
+    )
+    if missing or actions or sw_warnings:
+        raise ValueError(
+            f"Missing healthy states: {sorted(missing)}; "
+            f"unexpected actions: {sorted(actions)}; "
+            f"unexpected VM software-rendering warnings: {sorted(sw_warnings)}"
+        )
 
 
 def probe_signing_readiness():

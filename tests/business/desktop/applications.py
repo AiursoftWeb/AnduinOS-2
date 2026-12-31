@@ -90,12 +90,16 @@ class PublicApplicationChecks:
                     "bash",
                     "-lc",
                     "set -euo pipefail; "
+                    "if dpkg-query -W -f='${db:Status-Abbrev}\\n' gnome-software 2>/dev/null | grep -Eq '^(ii|hi)$'; then "
                     "systemctl --user stop gnome-software.service; "
                     "systemctl --user start gnome-software.service; "
                     "for _ in $(seq 1 60); do "
                     "systemctl --user is-active --quiet gnome-software.service "
                     "&& break; sleep 1; done; "
                     "systemctl --user is-active gnome-software.service; "
+                    "else "
+                    "printf 'spotify-public-store-backend=app-center\\n'; "
+                    "fi; "
                     "printf 'spotify-public-software-reload=passed\\n'",
                 ),
             ),

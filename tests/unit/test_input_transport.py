@@ -232,6 +232,52 @@ class QmpSemanticKeyboardTests(unittest.TestCase):
                 0,
             )
 
+        # App Center zero-daemon SearchProvider2 preflight & local-search isolation contracts.
+        ac_preflight = "\n".join(
+            (
+                "store_backend=app-center",
+                "package=anduinos-app-center version=0.8.1-17+stonking",
+                "boxes-hit=org.gnome.Boxes",
+                "boxes-name=GNOME Boxes",
+                "search-provider=ready",
+            )
+        )
+        _validate_search_provider_preflight(ac_preflight, 0)
+        with self.assertRaisesRegex(TestFailure, "boxes -> GNOME Boxes"):
+            _validate_search_provider_preflight(
+                ac_preflight.replace("boxes-hit=org.gnome.Boxes", "boxes-hit=none"), 0
+            )
+
+        ac_configured = "\n".join(
+            (
+                "provider=com.anduinos.AppCenter.desktop",
+                "configured=['com.anduinos.AppCenter.desktop']",
+            )
+        )
+        ac_runtime = "\n".join(
+            (
+                "store_backend=app-center",
+                "provider=com.anduinos.AppCenter.desktop",
+                "configured=['com.anduinos.AppCenter.desktop']",
+                "after_pid=0",
+            )
+        )
+        ac_post = "\n".join(
+            (
+                "store_backend=app-center",
+                "provider=com.anduinos.AppCenter.desktop",
+                "configured=['com.anduinos.AppCenter.desktop']",
+                "pid=0",
+            )
+        )
+        _validate_local_search_provider_isolation_configuration(ac_configured, 0)
+        _validate_local_search_provider_runtime_isolation(ac_runtime, 0)
+        _validate_local_search_provider_post_action_isolation(ac_post, 0)
+        with self.assertRaisesRegex(TestFailure, "activated App Center"):
+            _validate_local_search_provider_post_action_isolation(
+                ac_post.replace("pid=0", "pid=4321"), 0
+            )
+
         source = _source_tree(ROOT / "business/desktop")
         boot = source.split("def _boot_overlay", 1)[1].split("def _check", 1)[0]
         self.assertLess(

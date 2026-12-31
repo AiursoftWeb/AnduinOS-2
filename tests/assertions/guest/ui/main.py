@@ -89,6 +89,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--expected", default="")
+    parser.add_argument("--query", default="")
     parser.add_argument("--system-name", default="")
     parser.add_argument("--account", default="")
     parser.add_argument("--full-name", default="")
@@ -258,7 +259,7 @@ def main() -> int:
         elif args.mode == "shell-store-search":
             if not args.expected:
                 raise UiFailure("Store search requires --expected")
-            exercise_store_search(args.evidence, args.expected)
+            exercise_store_search(args.evidence, args.expected, query=args.query or None)
         elif args.mode == "public-wechat-install":
             exercise_wechat_install(args.evidence)
         elif args.mode == "public-ghex-install":

@@ -1417,7 +1417,7 @@ class FirstPartyGuiSmokeTests(unittest.TestCase):
         resolute_summary = _validate_first_party_gui_smoke_events(
             "\n".join(json.dumps(item) for item in resolute_events)
         )
-        self.assertEqual(["torrent-client"], resolute_summary["skipped_apps"])
+        self.assertEqual(["torrent-client", "app-center"], resolute_summary["skipped_apps"])
 
         stonking_events = self._build_smoke_events(include_torrent=True)
         stonking_summary = _validate_first_party_gui_smoke_events(
@@ -1425,6 +1425,7 @@ class FirstPartyGuiSmokeTests(unittest.TestCase):
         )
         self.assertEqual([], stonking_summary["skipped_apps"])
         self.assertIn("torrent-client", stonking_summary["verified_apps"])
+        self.assertIn("app-center", stonking_summary["verified_apps"])
 
         # Reject skipping a required app.
         skipped_required = [dict(item) for item in resolute_events]
@@ -1439,7 +1440,7 @@ class FirstPartyGuiSmokeTests(unittest.TestCase):
             "verified_apps": [
                 item for item in resolute_events[-1]["verified_apps"] if item != "control-panel"
             ],
-            "skipped_apps": ["control-panel", "torrent-client"],
+            "skipped_apps": ["control-panel", "torrent-client", "app-center"],
             "failed_count": 0,
         }
         with self.assertRaisesRegex(TestFailure, "missed required apps"):
@@ -1453,6 +1454,53 @@ class FirstPartyGuiSmokeTests(unittest.TestCase):
         with self.assertRaisesRegex(TestFailure, "valid Wayland window"):
             _validate_first_party_gui_smoke_events(
                 "\n".join(json.dumps(item) for item in tiny_window)
+            )
+
+    def test_driver_center_vm_software_rendering_warning_guard(self):
+        from assertions.guest.ui import session as guest_session
+
+        with (
+            patch.object(
+                guest_session.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout="kvm\n"),
+            ),
+            patch.object(
+                guest_session,
+                "_visible_process_labels",
+                return_value={"Home", "Secure Boot", "Disk Encryption"},
+            ),
+        ):
+            self.assertEqual(
+                [],
+                guest_session._driver_center_software_rendering_warnings_in_vm(100),
+            )
+
+        with (
+            patch.object(
+                guest_session.subprocess,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout="kvm\n"),
+            ),
+            patch.object(
+                guest_session,
+                "_visible_process_labels",
+                return_value={"Home", "Software rendering", "Graphics acceleration unavailable"},
+            ),
+        ):
+            warnings = guest_session._driver_center_software_rendering_warnings_in_vm(100)
+            self.assertIn("Software rendering", warnings)
+            self.assertIn("Graphics acceleration unavailable", warnings)
+
+        # Bare metal (systemd-detect-virt rc=1) is never flagged as a VM false positive.
+        with patch.object(
+            guest_session.subprocess,
+            "run",
+            return_value=SimpleNamespace(returncode=1, stdout="none\n"),
+        ):
+            self.assertEqual(
+                [],
+                guest_session._driver_center_software_rendering_warnings_in_vm(100),
             )
 
     def test_fatal_stderr_detector_catches_crashes_css_and_criticals(self):

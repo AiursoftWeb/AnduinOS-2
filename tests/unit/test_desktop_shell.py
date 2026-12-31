@@ -398,6 +398,75 @@ class DesktopShellOracleTests(FeatureOracleCase):
                 passing.replace('"application": "gnome-software"', '"application": "firefox"')
             )
 
+        # App Center SearchProvider2 flow: query='boxes' -> result='GNOME Boxes' -> App Center.
+        app_center_passing = self._events(
+            {
+                "event": "qmp-key",
+                "request": "store-search-open",
+                "key": "meta_l",
+            },
+            {"event": "qmp-text", "request": "store-search-text"},
+            {
+                "event": "start-search-result",
+                "query": "boxes",
+                "accessible_name": "GNOME Boxes",
+                "role": "text",
+                "application": "gnome-shell",
+                "stable_observations": 4,
+            },
+            {
+                "event": "search-entry-focus",
+                "query": "boxes",
+                "accessible_name": "",
+                "accessible_text": "",
+                "role": "text",
+                "application": "gnome-shell",
+                "focused": True,
+            },
+            {
+                "event": "qmp-key",
+                "request": "store-result-activate",
+                "key": "ret",
+            },
+            {
+                "event": "store-result-activated",
+                "accessible_name": "GNOME Boxes",
+                "role": "text",
+                "method": "qmp-keyboard",
+            },
+            {
+                "event": "store-search",
+                "application": "anduinos-app-center",
+                "detail_names": ["GNOME Boxes"],
+                "visible": True,
+            },
+        )
+        _validate_store_search_events(
+            app_center_passing,
+            "GNOME Boxes",
+            query="boxes",
+            expected_store="app-center",
+        )
+        _validate_store_search_events(
+            app_center_passing.replace("anduinos-app-center", "应用中心"),
+            "GNOME Boxes",
+            query="boxes",
+            expected_store="app-center",
+        )
+        with self.assertRaisesRegex(TestFailure, "real Software details page"):
+            _validate_store_search_events(
+                app_center_passing,
+                "GNOME Boxes",
+                query="boxes",
+                expected_store="gnome-software",
+            )
+        with self.assertRaisesRegex(TestFailure, "real Software details page"):
+            _validate_store_search_events(
+                passing,
+                "Inkscape",
+                expected_store="app-center",
+            )
+
     def test_voice_activation_oracle_requires_top_autohide_ding_dictation_in_repeat(self):
         first_passing = self._events(
             {"event": "voice-overlay-ready", "phase": "first", "state": "closed"},
