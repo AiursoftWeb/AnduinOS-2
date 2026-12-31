@@ -342,6 +342,294 @@ def is_tdx_host_diagnostic(entry: JournalEntry) -> bool:
     )
 
 
+_GEOCLUE_SERVICE_RE = re.compile(
+    r"\b(?:geoclue\.service|org\.freedesktop\.GeoClue2|geoclue)\b",
+    re.IGNORECASE,
+)
+_STARTUP_TIMEOUT_RE = re.compile(
+    r"(?:"
+    r"timed?\s*out"
+    r"|start operation timed out"
+    r"|failed with result ['\"]?timeout['\"]?"
+    r"|failed to start\b"
+    r"|activation via systemd failed"
+    r"|did not receive a reply"
+    r")",
+    re.IGNORECASE,
+)
+_BACKGROUND_SERVICE_UNIT_RE = re.compile(
+    r"\b([a-z0-9@._-]+\.service)\b",
+    re.IGNORECASE,
+)
+_SYSTEM_SERVICE_MANAGER_COMPONENTS = frozenset(
+    {"systemd", "init.scope", "dbus-broker", "dbus-daemon", "dbus"}
+)
+
+
+def is_geoclue_startup_timeout_finding(finding: JournalFinding) -> bool:
+    """Return True when a release-blocking journal finding is a GeoClue startup timeout/failure."""
+    if finding.kind == "failed-unit":
+        return bool(_GEOCLUE_SERVICE_RE.search(finding.reason))
+    if finding.entry is None:
+        return False
+    combined = f"{finding.entry.component_text}\n{finding.entry.message}"
+    if not _GEOCLUE_SERVICE_RE.search(combined):
+        return False
+    return bool(
+        _STARTUP_TIMEOUT_RE.search(finding.entry.message)
+        or "location lookup service" in finding.entry.message.casefold()
+    )
+
+
+def is_background_service_timeout_finding(finding: JournalFinding) -> bool:
+    """Return True when a blocker represents an unrelated background systemd/D-Bus service startup timeout."""
+    if is_geoclue_startup_timeout_finding(finding):
+        return True
+    if finding.entry is None:
+        return False
+    components = {item.casefold() for item in finding.entry.identifiers}
+    if not (components & _SYSTEM_SERVICE_MANAGER_COMPONENTS):
+        return False
+    message = finding.entry.message
+    if not _STARTUP_TIMEOUT_RE.search(message):
+        return False
+    return bool(
+        _BACKGROUND_SERVICE_UNIT_RE.search(message)
+        or "org.freedesktop." in message.casefold()
+    )
+
+
+def _extract_service_names(finding: JournalFinding) -> tuple[str, ...]:
+    names: list[str] = []
+    texts = [finding.reason]
+    if finding.entry is not None:
+        texts.append(finding.entry.message)
+        texts.extend(finding.entry.identifiers)
+    for text in texts:
+        for match in _BACKGROUND_SERVICE_UNIT_RE.finditer(text):
+            unit = match.group(1)
+            if unit not in names:
+                names.append(unit)
+    if not names and is_geoclue_startup_timeout_finding(finding):
+        names.append("geoclue.service")
+    return tuple(names)
+
+
+def classify_scoped_journal_blockers(verdict: JournalVerdict) -> dict[str, object]:
+    """Separate unrelated background service startup timeouts from action-owned journal blockers.
+
+    This classification improves diagnostic attribution only; every blocker
+    remains release-blocking and ``verdict.passed`` is never weakened.
+    """
+    background: list[JournalFinding] = []
+    geoclue: list[JournalFinding] = []
+    other: list[JournalFinding] = []
+    services: list[str] = []
+    for finding in verdict.blockers:
+        if is_background_service_timeout_finding(finding):
+            background.append(finding)
+            if is_geoclue_startup_timeout_finding(finding):
+                geoclue.append(finding)
+            for service in _extract_service_names(finding):
+                if service not in services:
+                    services.append(service)
+        else:
+            other.append(finding)
+    if verdict.passed:
+        category = "passed"
+    elif background and not other:
+        category = "background-service-startup-timeout"
+    elif background and other:
+        category = "mixed-journal-blockers"
+    else:
+        category = "action-journal-blockers"
+    return {
+        "category": category,
+        "geoclue_timeout_detected": bool(geoclue),
+        "services": services,
+        "background_service_timeout_blockers": [item.to_dict() for item in background],
+        "geoclue_timeout_blockers": [item.to_dict() for item in geoclue],
+        "other_blockers": [item.to_dict() for item in other],
+    }
+
+
+def render_geoclue_diagnostics_script() -> str:
+    """Collect structured systemd, D-Bus, package, journal, and stuck-thread GeoClue diagnostics."""
+    program = r"""
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+env = dict(os.environ, SYSTEMD_PAGER='cat', PAGER='cat')
+
+
+def run(args, timeout=10):
+    try:
+        proc = subprocess.run(
+            args,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            env=env,
+            check=False,
+        )
+        return proc.returncode, proc.stdout
+    except Exception as exc:
+        return -1, f'{type(exc).__name__}: {exc}'
+
+
+props = (
+    'Id', 'LoadState', 'ActiveState', 'SubState', 'Result', 'MainPID',
+    'ExecMainPID', 'ExecMainCode', 'ExecMainStatus', 'TimeoutStartUSec',
+    'ExecMainStartTimestampMonotonic', 'ActiveEnterTimestampMonotonic',
+    'InactiveEnterTimestampMonotonic', 'StateChangeTimestampMonotonic',
+    'Requires', 'Wants', 'After', 'Before', 'TriggeredBy', 'BusName',
+)
+show_args = ['systemctl', 'show', 'geoclue.service', '--no-pager']
+for prop in props:
+    show_args.extend(['-p', prop])
+rc, show_out = run(show_args)
+unit = {}
+for line in show_out.splitlines():
+    if '=' in line:
+        key, value = line.split('=', 1)
+        unit[key] = value
+
+
+def to_int(name):
+    try:
+        return int(unit.get(name, '0') or '0')
+    except ValueError:
+        return 0
+
+
+start_us = to_int('ExecMainStartTimestampMonotonic')
+active_us = to_int('ActiveEnterTimestampMonotonic')
+now_s = time.monotonic()
+startup_duration_ms = (
+    round((active_us - start_us) / 1000.0, 2)
+    if start_us > 0 and active_us >= start_us
+    else None
+)
+activating_elapsed_ms = (
+    round((now_s * 1_000_000.0 - start_us) / 1000.0, 2)
+    if unit.get('ActiveState') == 'activating' and start_us > 0
+    else None
+)
+
+dbus_file_path = Path('/usr/share/dbus-1/system-services/org.freedesktop.GeoClue2.service')
+dbus_service_file = dbus_file_path.read_text(encoding='utf-8', errors='replace') if dbus_file_path.is_file() else None
+
+target_names = (
+    'org.freedesktop.GeoClue2',
+    'org.freedesktop.NetworkManager',
+    'org.freedesktop.ModemManager1',
+    'org.freedesktop.Avahi',
+    'fi.w1.wpa_supplicant1',
+)
+_, bus_out = run(['busctl', 'list', '--no-pager', '--no-legend'])
+dbus_names = {}
+for line in bus_out.splitlines():
+    parts = line.split(None, 7)
+    if not parts or parts[0] not in target_names:
+        continue
+    name = parts[0]
+    dbus_names[name] = {
+        'pid': parts[1] if len(parts) > 1 else None,
+        'process': parts[2] if len(parts) > 2 else None,
+        'user': parts[3] if len(parts) > 3 else None,
+        'connection': parts[4] if len(parts) > 4 else None,
+        'unit': parts[5] if len(parts) > 5 else None,
+        'activatable': (len(parts) > 4 and parts[4] == '(activatable)'),
+    }
+
+pkg_list = [
+    'geoclue-2.0', 'libglib2.0-0t64', 'glib-networking',
+    'dbus-broker', 'dbus', 'libproxy1v5',
+    'network-manager', 'avahi-daemon', 'modemmanager',
+]
+packages = {}
+for pkg in pkg_list:
+    p_rc, p_out = run(['dpkg-query', '-W', '-f=${db:Status-Status}\t${Version}\n', pkg])
+    if p_rc == 0:
+        first_line = p_out.splitlines()[0] if p_out.splitlines() else ''
+        status, sep, version = first_line.partition('\t')
+        if sep and status == 'installed' and version.strip():
+            packages[pkg] = version.strip()
+
+_, unit_journal = run(['journalctl', '-b', '-u', 'geoclue.service', '--no-pager', '-o', 'short-monotonic', '-n', '40'])
+_, bus_journal = run(['journalctl', '-b', '--no-pager', '-o', 'short-monotonic', '-g', 'geoclue|GeoClue2', '-n', '60'])
+
+main_pid = to_int('MainPID')
+stuck_process = None
+if main_pid > 1 and Path(f'/proc/{main_pid}/task').is_dir():
+    capture_stacks = unit.get('ActiveState') == 'activating' or unit.get('Result') == 'timeout'
+    threads = []
+    for task_dir in sorted(Path(f'/proc/{main_pid}/task').iterdir(), key=lambda p: int(p.name) if p.name.isdigit() else 0):
+        if not task_dir.name.isdigit():
+            continue
+        def read_small(path):
+            try:
+                return path.read_text(encoding='utf-8', errors='replace').strip()
+            except OSError:
+                return None
+        item = {
+            'tid': int(task_dir.name),
+            'comm': read_small(task_dir / 'comm'),
+            'wchan': read_small(task_dir / 'wchan'),
+        }
+        if capture_stacks:
+            stack_text = read_small(task_dir / 'stack')
+            item['stack'] = stack_text.splitlines()[:20] if stack_text else []
+        threads.append(item)
+    stuck_process = {
+        'pid': main_pid,
+        'capturing_stacks': capture_stacks,
+        'thread_count': len(threads),
+        'threads': threads,
+    }
+
+print(json.dumps({
+    'schema_version': 1,
+    'collected_at_monotonic_s': round(now_s, 3),
+    'systemctl_show_rc': rc,
+    'unit': unit,
+    'startup_duration_ms': startup_duration_ms,
+    'activating_elapsed_ms': activating_elapsed_ms,
+    'dbus_service_file': dbus_service_file,
+    'dbus_names': dbus_names,
+    'packages': packages,
+    'unit_journal_lines': [line for line in unit_journal.splitlines() if line.strip()],
+    'bus_journal_lines': [line for line in bus_journal.splitlines() if line.strip()],
+    'stuck_process': stuck_process,
+}, ensure_ascii=False, indent=2))
+""".strip()
+    return f"python3 -c {shlex.quote(program)}"
+
+
+def parse_geoclue_diagnostics(output: str) -> dict[str, object]:
+    """Parse structured GeoClue diagnostics without ever masking the primary test outcome."""
+    text = output.strip()
+    if not text:
+        return {"parse_error": "empty GeoClue diagnostics output"}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as error:
+        return {
+            "parse_error": f"malformed GeoClue diagnostics JSON: {error}",
+            "raw_output": text[-2000:],
+        }
+    if not isinstance(parsed, dict):
+        return {
+            "parse_error": "GeoClue diagnostics JSON was not an object",
+            "raw_output": text[-2000:],
+        }
+    return parsed
+
+
 def render_tdx_host_script() -> str:
     """Retain evidence for the optional-feature diagnostic, scoped to this kernel."""
     program = r"""

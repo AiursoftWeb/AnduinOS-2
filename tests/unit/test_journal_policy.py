@@ -12,8 +12,13 @@ from framework.errors import ConfigurationError, TestFailure
 from assertions.journal import (
     JournalEntry,
     JournalPolicy,
+    classify_scoped_journal_blockers,
+    is_background_service_timeout_finding,
+    is_geoclue_startup_timeout_finding,
     merge_journal_entries,
+    parse_geoclue_diagnostics,
     parse_journal_jsonl,
+    render_geoclue_diagnostics_script,
     render_guest_collection_script,
     render_tdx_host_script,
     render_verdict,
@@ -916,13 +921,175 @@ class JournalGateIntegrationTests(unittest.TestCase):
                     Path(directory),
                 )
 
+    def test_geoclue_startup_timeout_remains_blocking_with_separate_attribution(self):
+        policy = JournalPolicy.load(POLICY_PATH)
+        geoclue_entries = (
+            entry(
+                "geoclue.service: start operation timed out. Terminating.",
+                "systemd",
+                priority=4,
+                cursor="gc-1",
+            ),
+            entry(
+                "geoclue.service: Failed with result 'timeout'.",
+                "systemd",
+                priority=4,
+                cursor="gc-2",
+            ),
+            entry(
+                "Failed to start geoclue.service - Location Lookup Service.",
+                "systemd",
+                priority=3,
+                cursor="gc-3",
+            ),
+        )
+        verdict = policy.classify(geoclue_entries, scenario(), VERSIONS, action_scope="shell-store-search")
+        self.assertFalse(verdict.passed)
+        self.assertTrue(all(is_geoclue_startup_timeout_finding(item) for item in verdict.blockers))
+        self.assertTrue(all(is_background_service_timeout_finding(item) for item in verdict.blockers))
+        classified = classify_scoped_journal_blockers(verdict)
+        self.assertEqual("background-service-startup-timeout", classified["category"])
+        self.assertTrue(classified["geoclue_timeout_detected"])
+        self.assertEqual(["geoclue.service"], classified["services"])
+        self.assertEqual([], classified["other_blockers"])
+
+        mixed_entries = geoclue_entries + (
+            entry("JS ERROR: TypeError: search actor missing", "gnome-shell", priority=3, cursor="gs-1"),
+        )
+        mixed_verdict = policy.classify(mixed_entries, scenario(), VERSIONS, action_scope="shell-store-search")
+        self.assertFalse(mixed_verdict.passed)
+        mixed_classified = classify_scoped_journal_blockers(mixed_verdict)
+        self.assertEqual("mixed-journal-blockers", mixed_classified["category"])
+        self.assertEqual(1, len(mixed_classified["other_blockers"]))
+        self.assertTrue(mixed_classified["geoclue_timeout_detected"])
+
+    def test_geoclue_diagnostics_script_compiles_and_parser_is_fail_safe(self):
+        import os
+        import shlex
+        import subprocess
+
+        script = render_geoclue_diagnostics_script()
+        tokens = shlex.split(script)
+        self.assertEqual(["python3", "-c"], tokens[:2])
+        compile(tokens[2], "<geoclue-diagnostics>", "exec")
+        self.assertIn("geoclue.service", tokens[2])
+        self.assertIn("org.freedesktop.GeoClue2", tokens[2])
+        self.assertIn("libglib2.0-0t64", tokens[2])
+        self.assertIn("busctl", tokens[2])
+
+        # Execute the inline script with stub commands including a `not-installed\t`
+        # package (such as `dbus` on dbus-broker systems) to guarantee clean JSON.
+        with tempfile.TemporaryDirectory() as directory:
+            stubs = Path(directory)
+            (stubs / "systemctl").write_text(
+                "#!/bin/sh\n"
+                "printf 'Id=geoclue.service\\nActiveState=active\\nSubState=running\\n"
+                "Result=success\\nMainPID=0\\nExecMainStartTimestampMonotonic=9275965\\n"
+                "ActiveEnterTimestampMonotonic=9325178\\n'\n",
+                encoding="utf-8",
+            )
+            (stubs / "busctl").write_text(
+                "#!/bin/sh\n"
+                "printf 'org.freedesktop.GeoClue2 1813 geoclue geoclue :1.42 geoclue.service - -\\n'\n"
+                "printf 'org.freedesktop.NetworkManager 900 NetworkManager root :1.5 NetworkManager.service - -\\n'\n",
+                encoding="utf-8",
+            )
+            (stubs / "dpkg-query").write_text(
+                "#!/bin/sh\n"
+                "pkg=\"$3\"\n"
+                "case \"$pkg\" in\n"
+                "  dbus) printf 'not-installed\\t\\n' ;;\n"
+                "  geoclue-2.0) printf 'installed\\t2.7.2-2ubuntu3\\n' ;;\n"
+                "  libglib2.0-0t64) printf 'installed\\t2.90.0-1\\n' ;;\n"
+                "  *) exit 1 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            (stubs / "journalctl").write_text(
+                "#!/bin/sh\nprintf '[    9.325] host systemd[1]: Started geoclue.service.\\n'\n",
+                encoding="utf-8",
+            )
+            for name in ("systemctl", "busctl", "dpkg-query", "journalctl"):
+                (stubs / name).chmod(0o755)
+            env = dict(os.environ, PATH=f"{stubs}:{os.environ.get('PATH', '')}")
+            proc = subprocess.run(
+                tokens,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            executed = parse_geoclue_diagnostics(proc.stdout)
+            self.assertNotIn("parse_error", executed)
+            self.assertEqual("active", executed["unit"]["ActiveState"])
+            self.assertAlmostEqual(49.21, executed["startup_duration_ms"], places=2)
+            self.assertEqual("2.7.2-2ubuntu3", executed["packages"]["geoclue-2.0"])
+            self.assertEqual("2.90.0-1", executed["packages"]["libglib2.0-0t64"])
+            self.assertNotIn("dbus", executed["packages"])
+            self.assertIn("org.freedesktop.GeoClue2", executed["dbus_names"])
+
+        sample = json.dumps(
+            {
+                "schema_version": 1,
+                "unit": {"ActiveState": "active", "SubState": "running"},
+                "startup_duration_ms": 49.2,
+                "packages": {"geoclue-2.0": "2.7.2-2ubuntu3", "libglib2.0-0t64": "2.90.0-1"},
+            }
+        )
+        parsed = parse_geoclue_diagnostics(sample)
+        self.assertEqual(49.2, parsed["startup_duration_ms"])
+        self.assertIn("parse_error", parse_geoclue_diagnostics(""))
+        self.assertIn("parse_error", parse_geoclue_diagnostics("not-json"))
+
+    def test_install_journal_health_captures_geoclue_diagnostics_and_stays_blocking(self):
+        raw = json.dumps(
+            {
+                "cursor": "gc-boot",
+                "timestamp": "1786780000000000",
+                "priority": 3,
+                "message": "Failed to start geoclue.service - Location Lookup Service.",
+                "identifiers": ["systemd"],
+            }
+        )
+        geoclue_diag = json.dumps(
+            {
+                "schema_version": 1,
+                "unit": {"ActiveState": "failed", "SubState": "failed", "Result": "timeout"},
+                "startup_duration_ms": None,
+                "packages": {"geoclue-2.0": "2.7.2-2ubuntu3", "libglib2.0-0t64": "2.90.0-1"},
+            }
+        )
+        console = _JournalConsole(raw, geoclue_diag=geoclue_diag)
+        runner = object.__new__(ScenarioRunner)
+        runner.defaults = SimpleNamespace(username="anduinostest")
+        runner.journal_policy = JournalPolicy.load(POLICY_PATH)
+        runner.status = lambda *_args: None
+        vm = SimpleNamespace(serial=console)
+        test_scenario = scenario()
+        test_scenario.id = "journal-geoclue"
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            with self.assertRaisesRegex(TestFailure, "geoclue\\.service startup timeout"):
+                runner._assert_journal_health(vm, test_scenario, artifacts)
+            diag_path = artifacts / "installed-geoclue-diagnostics.json"
+            self.assertTrue(diag_path.is_file())
+            loaded = json.loads(diag_path.read_text(encoding="utf-8"))
+            self.assertEqual("timeout", loaded["unit"]["Result"])
+            self.assertEqual("2.90.0-1", loaded["packages"]["libglib2.0-0t64"])
+
 
 class _JournalConsole:
-    def __init__(self, system_journal: str):
+    def __init__(self, system_journal: str, *, geoclue_diag: str = "{}"):
         self.system_journal = system_journal
+        self.geoclue_diag = geoclue_diag
 
     def run(self, script, *, timeout=None, check=True):
         del timeout, check
+        if "org.freedesktop.GeoClue2" in script and "geoclue.service" in script:
+            return CommandResult(self.geoclue_diag, 0)
         if "journalctl --user -b --no-pager -o json" in script:
             return CommandResult("", 0)
         if "journalctl -b --no-pager -o json" in script:

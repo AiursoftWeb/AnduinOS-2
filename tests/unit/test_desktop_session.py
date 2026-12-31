@@ -1,5 +1,7 @@
 """Session shortcut, localization, file, and appearance oracles."""
 
+import contextlib
+
 from unit.support import *  # noqa: F403
 from assertions.desktop.session import _validate_unlock_theme
 
@@ -1567,3 +1569,497 @@ class FirstPartyGuiSmokeTests(unittest.TestCase):
         tcg_vm = SimpleNamespace(config=SimpleNamespace(acceleration="tcg"))
         runner._exercise_appearance_settings_controls(tcg_vm, base, artifacts)
         self.assertEqual(480, runner._run_shell_driver.call_args.kwargs["timeout"])
+
+    def test_unlock_password_entry_ready_requires_mapped_reactive_editable_and_not_verifying(self):
+        from assertions.desktop.session import _unlock_password_entry_ready
+
+        ready = {
+            "locked": True,
+            "greeter": False,
+            "dialogVisible": True,
+            "authPromptVisible": True,
+            "passwordFocused": True,
+            "passwordEntryMapped": True,
+            "passwordEntryReactive": True,
+            "passwordEntryEditable": True,
+            "passwordEntryReady": True,
+            "passwordLength": 0,
+            "verificationStatus": 1,
+        }
+        self.assertTrue(_unlock_password_entry_ready(ready))
+        for field, value in (
+            ("locked", False),
+            ("greeter", True),
+            ("dialogVisible", False),
+            ("authPromptVisible", False),
+            ("passwordFocused", False),
+            ("passwordEntryMapped", False),
+            ("passwordEntryReactive", False),
+            ("passwordEntryEditable", False),
+            ("passwordEntryReady", False),
+            ("verificationStatus", 5),
+        ):
+            with self.subTest(field=field, value=value):
+                self.assertFalse(_unlock_password_entry_ready({**ready, field: value}))
+
+    def test_unlock_pam_failure_detection_and_secret_sanitization(self):
+        from assertions.desktop.session import (
+            _sanitize_unlock_diagnostics,
+            _unlock_auth_error_message,
+            _unlock_pam_failure_lines,
+        )
+
+        journal = "\n".join(
+            (
+                "[  120.10] host gdm-password][6913]: pam_unix(gdm-password:auth): authentication failure; logname=anduinostest uid=0 euid=0 tty=/dev/tty1 user=anduinostest",
+                "[  120.10] host gdm-password][6913]: pam_unix(gdm-password:auth): authentication failure; logname=anduinostest uid=0 euid=0 tty=/dev/tty1 user=anduinostest",
+                "[  121.00] host gdm-password][7032]: gkr-pam: unlocked login keyring",
+            )
+        )
+        failures = _unlock_pam_failure_lines(journal)
+        self.assertEqual(1, len(failures))
+        self.assertIn("pam_unix(gdm-password:auth): authentication failure", failures[0])
+
+        zh_msg, zh_err = _unlock_auth_error_message(
+            {
+                "authMessage": "抱歉，密码验证失败，请再试一次。",
+                "authMessageStyle": "login-dialog-message login-dialog-message-warning",
+                "authMessageIsError": True,
+            }
+        )
+        self.assertEqual("抱歉，密码验证失败，请再试一次。", zh_msg)
+        self.assertTrue(zh_err)
+
+        hint_msg, hint_err = _unlock_auth_error_message(
+            {
+                "authMessage": "Place your finger on the reader",
+                "authMessageStyle": "login-dialog-message login-dialog-message-hint",
+                "authMessageIsError": False,
+            }
+        )
+        self.assertEqual("Place your finger on the reader", hint_msg)
+        self.assertFalse(hint_err)
+
+        secret = "SuperSecret-2473!"
+        sanitized = _sanitize_unlock_diagnostics(
+            {
+                "password": secret,
+                "secret": secret,
+                "passwordText": secret,
+                "nested": [f"typed {secret} here", {"note": f"echo={secret}"}],
+                "length": len(secret),
+            },
+            secret=secret,
+        )
+        rendered = json.dumps(sanitized)
+        self.assertNotIn(secret, rendered)
+        self.assertNotIn("passwordText", sanitized)
+        self.assertEqual(len(secret), sanitized["length"])
+        self.assertIn("[REDACTED]", rendered)
+
+    def test_unlock_outcome_classification_decouples_input_pam_lock_and_theme(self):
+        from assertions.desktop.session import (
+            _classify_unlock_outcome,
+            _validate_unlock_outcome,
+        )
+
+        theme = "Fluent-round-Dark"
+        unlocked_good = {
+            "pid": 123,
+            "locked": False,
+            "greeter": False,
+            "selected": theme,
+            "application": f"/usr/share/themes/{theme}/gnome-shell/gnome-shell.css",
+            "stylesheets": [],
+            "unlockEnabled": True,
+            "unlockActive": False,
+            "desktopActive": True,
+        }
+        locked_snap = dict(unlocked_good, locked=True, unlockActive=True, desktopActive=False, verificationStatus=1)
+
+        self.assertEqual(
+            "passed",
+            _classify_unlock_outcome(
+                variant="dark", round_index=1, expected_theme=theme, pid=123,
+                expected_password_length=18, observed_password_length=18,
+                input_delivered=True, snapshot=unlocked_good,
+            )[0],
+        )
+
+        with self.assertRaisesRegex(TestFailure, r"\[password-input-not-delivered\]"):
+            _validate_unlock_outcome(
+                variant="dark", round_index=1, expected_theme=theme, pid=123,
+                expected_password_length=18, observed_password_length=11,
+                input_delivered=False, snapshot=locked_snap,
+            )
+
+        with self.assertRaisesRegex(TestFailure, r"\[authentication-failed\]") as auth_ctx:
+            _validate_unlock_outcome(
+                variant="dark", round_index=1, expected_theme=theme, pid=123,
+                expected_password_length=18, observed_password_length=18,
+                input_delivered=True, snapshot=locked_snap,
+                pam_failure_lines=["pam_unix(gdm-password:auth): authentication failure"],
+                auth_message="抱歉，密码验证失败，请再试一次。",
+                auth_message_is_error=True,
+            )
+        self.assertNotIn("theme was not restored", str(auth_ctx.exception))
+
+        with self.assertRaisesRegex(TestFailure, r"\[unlock-timeout-session-locked\]") as lock_ctx:
+            _validate_unlock_outcome(
+                variant="light", round_index=2, expected_theme=theme, pid=123,
+                expected_password_length=18, observed_password_length=18,
+                input_delivered=True, snapshot=locked_snap,
+            )
+        self.assertNotIn("theme was not restored", str(lock_ctx.exception))
+
+        unlocked_bad_theme = dict(unlocked_good, application="/usr/share/themes/Adwaita/gnome-shell.css")
+        with self.assertRaisesRegex(TestFailure, r"\[theme-not-restored-after-unlock\]"):
+            _validate_unlock_outcome(
+                variant="light", round_index=2, expected_theme=theme, pid=123,
+                expected_password_length=18, observed_password_length=18,
+                input_delivered=True, snapshot=unlocked_bad_theme,
+            )
+
+    def test_perform_lock_screen_unlock_wrong_password_reports_auth_failure_without_secret_leak(self):
+        theme = "Fluent-round-Dark"
+        wrong_secret = "Wrong-Password-2473!"
+        base_locked = {
+            "pid": 123,
+            "locked": True,
+            "greeter": False,
+            "selected": theme,
+            "application": f"/usr/share/themes/{theme}/gnome-shell/gnome-shell.css",
+            "stylesheets": ["/usr/share/gnome-shell/extensions/unlock-theme@anduinos.com/readability.css"],
+            "unlockEnabled": True,
+            "unlockActive": True,
+            "desktopActive": False,
+            "dialogVisible": True,
+            "authPromptVisible": False,
+            "passwordFocused": False,
+            "passwordEntryMapped": False,
+            "passwordEntryReactive": False,
+            "passwordEntryEditable": False,
+            "passwordEntryReady": False,
+            "passwordLength": None,
+            "verificationStatus": None,
+            "authMessage": None,
+            "authMessageStyle": None,
+            "authMessageIsError": False,
+        }
+        ready_empty = dict(
+            base_locked,
+            authPromptVisible=True,
+            passwordFocused=True,
+            passwordEntryMapped=True,
+            passwordEntryReactive=True,
+            passwordEntryEditable=True,
+            passwordEntryReady=True,
+            passwordLength=0,
+            verificationStatus=1,
+        )
+        typed_full = dict(ready_empty, passwordLength=len(wrong_secret))
+        verifying = dict(
+            ready_empty,
+            passwordEntryReactive=False,
+            passwordEntryEditable=False,
+            passwordEntryReady=False,
+            verificationStatus=5,
+        )
+        rejected = dict(
+            ready_empty,
+            passwordLength=0,
+            verificationStatus=1,
+            authMessage="抱歉，密码验证失败，请再试一次。",
+            authMessageStyle="login-dialog-message login-dialog-message-warning",
+            authMessageIsError=True,
+        )
+        snapshots = iter([base_locked, ready_empty, ready_empty, typed_full, verifying, rejected, rejected])
+        last_snap = rejected
+
+        def read_snapshot():
+            nonlocal last_snap
+            try:
+                last_snap = next(snapshots)
+            except StopIteration:
+                pass
+            return last_snap
+
+        runner = object.__new__(FeatureSuiteRunner)
+        runner.username = "anduinostest"
+        runner.password = "Valid-Pass-123!"
+        runner._unlock_pam_cursor = Mock(return_value="s=cursor-pam-1")
+        runner._query_unlock_pam_journal = Mock(
+            return_value="[120.5] host gdm-password][6913]: pam_unix(gdm-password:auth): authentication failure; user=anduinostest"
+        )
+        serial = Mock()
+        serial.capture_output.return_value = contextlib.nullcontext()
+        serial.run.side_effect = [
+            CommandResult("Session=2\nActive=yes\nLockedHint=yes\n", 0),
+            CommandResult("(true,)\n", 0),
+        ]
+        qmp = Mock()
+        vm = SimpleNamespace(serial=serial, qmp=qmp, screenshot=Mock())
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            with patch("business.desktop.theme.time.sleep"):
+                with self.assertRaisesRegex(TestFailure, r"\[authentication-failed\]") as ctx:
+                    runner._perform_lock_screen_unlock(
+                        vm,
+                        artifacts=artifacts,
+                        read_snapshot=read_snapshot,
+                        observe=Mock(),
+                        matches=lambda *_args: False,
+                        variant="dark",
+                        round_index=1,
+                        selected=theme,
+                        pid=123,
+                        password=wrong_secret,
+                    )
+            self.assertNotIn(wrong_secret, str(ctx.exception))
+            self.assertNotIn("theme was not restored", str(ctx.exception))
+            diag_file = artifacts / "unlock-theme-dark-r1-diagnostics.json"
+            self.assertTrue(diag_file.is_file())
+            diag_text = diag_file.read_text(encoding="utf-8")
+            self.assertNotIn(wrong_secret, diag_text)
+            diag = json.loads(diag_text)
+            self.assertEqual("authentication-failed", diag["outcome"])
+            self.assertEqual(len(wrong_secret), diag["expected_password_length"])
+            self.assertEqual(len(wrong_secret), diag["observed_password_length"])
+            self.assertTrue(diag["guest"]["pam_failure_lines"])
+            # Must open prompt with ret, never blind shift+ret.
+            sent_keys = [c.args[0] for c in qmp.send_key.call_args_list]
+            self.assertNotIn("shift", sent_keys)
+            self.assertEqual(["ret", "ret"], sent_keys)
+
+    def test_perform_lock_screen_unlock_retries_dropped_keystroke_and_restores_theme(self):
+        theme = "Fluent-round-Light"
+        valid_secret = "AnduinOS-Test-123!"
+        ready_empty = {
+            "pid": 456,
+            "locked": True,
+            "greeter": False,
+            "selected": theme,
+            "application": f"/usr/share/themes/{theme}/gnome-shell/gnome-shell.css",
+            "stylesheets": ["/usr/share/gnome-shell/extensions/unlock-theme@anduinos.com/readability.css"],
+            "unlockEnabled": True,
+            "unlockActive": True,
+            "desktopActive": False,
+            "dialogVisible": True,
+            "authPromptVisible": True,
+            "passwordFocused": True,
+            "passwordEntryMapped": True,
+            "passwordEntryReactive": True,
+            "passwordEntryEditable": True,
+            "passwordEntryReady": True,
+            "passwordLength": 0,
+            "verificationStatus": 1,
+            "authMessage": None,
+            "authMessageStyle": None,
+            "authMessageIsError": False,
+        }
+        dropped = dict(ready_empty, passwordLength=len(valid_secret) - 2)
+        typed_full = dict(ready_empty, passwordLength=len(valid_secret))
+        unlocked_restored = dict(
+            ready_empty,
+            locked=False,
+            stylesheets=[],
+            unlockActive=False,
+            desktopActive=True,
+            dialogVisible=False,
+            authPromptVisible=False,
+            passwordFocused=False,
+            passwordEntryReady=False,
+            passwordLength=None,
+        )
+        # Prompt already visible + ready (3 reads), attempt 1 dropped (2 reads),
+        # attempt 2 full (1 read), Phase A unlocked (1 read), Phase B restored (1 read).
+        state = {"phase": "ready", "type_calls": 0}
+        clock = {"now": 0.0}
+
+        def fake_monotonic():
+            clock["now"] += 0.5
+            return clock["now"]
+
+        def fake_type(_text, **_kwargs):
+            state["type_calls"] += 1
+            state["phase"] = "dropped" if state["type_calls"] == 1 else "full"
+
+        def fake_send_key(key, **_kwargs):
+            if key == "ret" and state["phase"] == "full":
+                state["phase"] = "unlocked"
+
+        def read_snapshot():
+            if state["phase"] == "ready":
+                return ready_empty
+            if state["phase"] == "dropped":
+                return dropped
+            if state["phase"] == "full":
+                return typed_full
+            return unlocked_restored
+
+        runner = object.__new__(FeatureSuiteRunner)
+        runner.username = "anduinostest"
+        runner.password = valid_secret
+        runner._unlock_pam_cursor = Mock(return_value="s=cursor-pam-2")
+        runner._query_unlock_pam_journal = Mock(
+            return_value="[130.1] host gdm-password][7032]: gkr-pam: unlocked login keyring"
+        )
+        serial = Mock()
+        serial.capture_output.return_value = contextlib.nullcontext()
+        serial.run.side_effect = [
+            CommandResult("Session=2\nActive=yes\nLockedHint=no\n", 0),
+            CommandResult("(false,)\n", 0),
+        ]
+        qmp = Mock()
+        qmp.type_text.side_effect = fake_type
+        qmp.send_key.side_effect = fake_send_key
+        vm = SimpleNamespace(serial=serial, qmp=qmp, screenshot=Mock())
+
+        def matches(snapshot, locked, name, pid):
+            try:
+                _validate_unlock_theme(snapshot, locked=locked, theme=name, pid=pid)
+                return True
+            except TestFailure:
+                return False
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            with patch("business.desktop.theme.time.sleep"), patch(
+                "business.desktop.theme.time.monotonic", side_effect=fake_monotonic
+            ):
+                summary = runner._perform_lock_screen_unlock(
+                    vm,
+                    artifacts=artifacts,
+                    read_snapshot=read_snapshot,
+                    observe=Mock(return_value=ready_empty),
+                    matches=matches,
+                    variant="light",
+                    round_index=2,
+                    selected=theme,
+                    pid=456,
+                    password=valid_secret,
+                    input_delivery_timeout=1.0,
+                )
+            self.assertEqual("passed", summary["outcome"])
+            self.assertEqual(2, summary["delivery_attempts"])
+            self.assertTrue(summary["theme_restored"])
+            diag_text = (artifacts / "unlock-theme-light-r2-diagnostics.json").read_text(encoding="utf-8")
+            self.assertNotIn(valid_secret, diag_text)
+            self.assertEqual(2, qmp.type_text.call_count)
+            self.assertIn(call("ctrl-a"), qmp.send_key.call_args_list)
+            self.assertIn(call("backspace"), qmp.send_key.call_args_list)
+
+    def test_unlock_theme_observer_reads_length_only_and_suite_runs_repeated_dark_light_rounds(self):
+        observer = (ROOT / "fixtures/unlock_theme.mjs").read_text(encoding="utf-8")
+        self.assertIn("entry?.get_text === 'function' ? entry.get_text().length : null", observer)
+        self.assertIn("passwordEntryReady", observer)
+        self.assertIn("passwordEntryMapped", observer)
+        self.assertIn("verificationStatus", observer)
+        self.assertIn("authMessageIsError", observer)
+
+        theme_source = (ROOT / "business/desktop/theme.py").read_text(encoding="utf-8")
+        self.assertIn('(("dark", 1), ("light", 1), ("dark", 2), ("light", 2))', theme_source)
+        self.assertNotIn('qmp.send_key("shift"', theme_source)
+
+    def test_perform_lock_screen_unlock_ignores_stale_prior_error_message_on_valid_retry(self):
+        theme = "Fluent-round-Dark"
+        valid_secret = "AnduinOS-Test-123!"
+        stale_ready = {
+            "pid": 789,
+            "locked": True,
+            "greeter": False,
+            "selected": theme,
+            "application": f"/usr/share/themes/{theme}/gnome-shell/gnome-shell.css",
+            "stylesheets": ["/usr/share/gnome-shell/extensions/unlock-theme@anduinos.com/readability.css"],
+            "unlockEnabled": True,
+            "unlockActive": True,
+            "desktopActive": False,
+            "dialogVisible": True,
+            "authPromptVisible": True,
+            "passwordFocused": True,
+            "passwordEntryMapped": True,
+            "passwordEntryReactive": True,
+            "passwordEntryEditable": True,
+            "passwordEntryReady": True,
+            "passwordLength": 0,
+            "verificationStatus": 1,
+            "authMessage": "抱歉，密码验证失败，请再试一次。",
+            "authMessageStyle": "login-dialog-message login-dialog-message-warning",
+            "authMessageIsError": True,
+        }
+        stale_typed = dict(stale_ready, passwordLength=len(valid_secret))
+        stale_verifying = dict(
+            stale_ready,
+            passwordEntryReactive=False,
+            passwordEntryEditable=False,
+            passwordEntryReady=False,
+            verificationStatus=5,
+        )
+        unlocked_restored = dict(
+            stale_ready,
+            locked=False,
+            stylesheets=[],
+            unlockActive=False,
+            desktopActive=True,
+            dialogVisible=False,
+            authPromptVisible=False,
+            passwordFocused=False,
+            passwordEntryReady=False,
+            passwordLength=None,
+            authMessage=None,
+            authMessageStyle=None,
+            authMessageIsError=False,
+        )
+        # First 3 reads for ready check, 1 read for typed length, 1 read still showing
+        # stale authMessage right after ret, 1 read verifying, then unlocked!
+        sequence = iter(
+            [stale_ready, stale_ready, stale_ready, stale_typed, stale_typed, stale_verifying, unlocked_restored, unlocked_restored]
+        )
+        last = unlocked_restored
+
+        def read_snapshot():
+            nonlocal last
+            try:
+                last = next(sequence)
+            except StopIteration:
+                pass
+            return last
+
+        runner = object.__new__(FeatureSuiteRunner)
+        runner.username = "anduinostest"
+        runner.password = valid_secret
+        runner._unlock_pam_cursor = Mock(return_value="s=cursor-pam-retry")
+        runner._query_unlock_pam_journal = Mock(return_value="")
+        serial = Mock()
+        serial.capture_output.return_value = contextlib.nullcontext()
+        serial.run.side_effect = [
+            CommandResult("Session=2\nActive=yes\nLockedHint=no\n", 0),
+            CommandResult("(false,)\n", 0),
+        ]
+        vm = SimpleNamespace(serial=serial, qmp=Mock(), screenshot=Mock())
+
+        def matches(snapshot, locked, name, pid):
+            try:
+                _validate_unlock_theme(snapshot, locked=locked, theme=name, pid=pid)
+                return True
+            except TestFailure:
+                return False
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            with patch("business.desktop.theme.time.sleep"):
+                summary = runner._perform_lock_screen_unlock(
+                    vm,
+                    artifacts=artifacts,
+                    read_snapshot=read_snapshot,
+                    observe=Mock(return_value=stale_ready),
+                    matches=matches,
+                    variant="dark",
+                    round_index=2,
+                    selected=theme,
+                    pid=789,
+                    password=valid_secret,
+                )
+            self.assertEqual("passed", summary["outcome"])
+            self.assertTrue(summary["theme_restored"])

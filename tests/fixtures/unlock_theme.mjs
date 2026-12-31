@@ -20,11 +20,51 @@ function sample() {
     const theme = St.ThemeContext.get_for_stage(global.stage).get_theme();
     const unlock = Main.extensionManager.lookup('unlock-theme@anduinos.com');
     const desktop = Main.extensionManager.lookup('user-theme@gnome-shell-extensions.gcampax.github.com');
+    const dialog = Main.screenShield?._dialog ?? null;
+    const authPrompt = dialog?._authPrompt ?? null;
+    const entry = authPrompt?._entry ?? null;
+    const clutterText = entry?.clutter_text ?? null;
+    const messageActor = authPrompt?._message ?? null;
+    const focus = global.stage.get_key_focus();
     let passwordFocused = false;
-    for (let actor = global.stage.get_key_focus(); actor; actor = actor.get_parent()) {
+    for (let actor = focus; actor; actor = actor.get_parent()) {
         if (actor.has_style_class_name?.('login-dialog-prompt-entry'))
             passwordFocused = true;
     }
+    const dialogVisible = Boolean(dialog?.visible);
+    const authPromptVisible = Boolean(authPrompt?.visible);
+    const passwordEntryMapped = Boolean(entry?.mapped);
+    const passwordEntryReactive = Boolean(entry?.reactive) && Boolean(clutterText?.reactive);
+    const passwordEntryEditable = Boolean(clutterText?.editable);
+    // Read only the character count; never inspect or record password text.
+    const passwordLength = typeof entry?.get_text === 'function' ? entry.get_text().length : null;
+    const verificationStatus = typeof authPrompt?.verificationStatus === 'number'
+        ? authPrompt.verificationStatus
+        : null;
+    const messageVisible = Boolean(messageActor?.visible);
+    const authMessage = messageVisible && typeof messageActor.text === 'string' && messageActor.text.length > 0
+        ? messageActor.text
+        : null;
+    const authMessageStyle = messageVisible && typeof messageActor.get_style_class_name === 'function'
+        ? (messageActor.get_style_class_name() || null)
+        : null;
+    const authMessageIsError = Boolean(
+        messageVisible && (
+            messageActor.has_style_class_name?.('login-dialog-message-warning') ||
+            messageActor.has_style_class_name?.('login-dialog-message-error')
+        )
+    );
+    const focusActor = focus ? (focus.name || focus.constructor?.name || null) : null;
+    const passwordEntryReady = Boolean(
+        Main.sessionMode.isLocked &&
+        dialogVisible &&
+        authPromptVisible &&
+        passwordFocused &&
+        passwordEntryMapped &&
+        passwordEntryReactive &&
+        passwordEntryEditable &&
+        verificationStatus !== 5
+    );
     // GNOME's public extension state 1 is ENABLED (46), named ACTIVE in 50.
     const current = {
         pid: Number(GLib.file_read_link('/proc/self')),
@@ -37,6 +77,18 @@ function sample() {
         unlockActive: unlock?.state === 1,
         desktopActive: desktop?.state === 1,
         passwordFocused,
+        dialogVisible,
+        authPromptVisible,
+        passwordEntryMapped,
+        passwordEntryReactive,
+        passwordEntryEditable,
+        passwordEntryReady,
+        passwordLength,
+        verificationStatus,
+        authMessage,
+        authMessageStyle,
+        authMessageIsError,
+        focusActor,
     };
     const signature = JSON.stringify(current);
     if (signature !== previous) {
@@ -50,7 +102,7 @@ function sample() {
 try {
     sample();
     Main.lookingGlass.close();
-    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 150, () => {
         try {
             sample();
             if (stop.query_exists(null)) {

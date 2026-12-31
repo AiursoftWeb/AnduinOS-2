@@ -2,18 +2,29 @@
 
 from .context import *  # noqa: F403
 from assertions.journal import (
+    classify_scoped_journal_blockers,
     is_pci_of_root_diagnostic,
     is_tdx_host_diagnostic,
+    parse_geoclue_diagnostics,
+    render_geoclue_diagnostics_script,
     render_pci_firmware_script,
     render_tdx_host_script,
 )
 
 
 class JournalChecks:
-    # Known upstream blocker, investigated 2026-10-28: GeoClue can deadlock
-    # during startup with Stonking GLib 2.90.0-1 (both ISO architectures).
+    # Known upstream blocker, investigated 2026-10-28 and re-verified 2026-12-31
+    # on AnduinOS 2.1.2 (Stonking, amd64): GeoClue can deadlock during startup
+    # with Stonking GLib 2.90.0-1 (both ISO architectures).
     # https://gitlab.gnome.org/GNOME/glib/-/issues/4078
     # https://gitlab.gnome.org/GNOME/glib/-/merge_requests/5418
+    # Empirical 2026-12-31 reproduction on 2.1.2 amd64 (geoclue-2.0 2.7.2-2ubuntu3,
+    # libglib2.0-0t64 2.90.0-1, dbus-broker 37-5ubuntu5.1): 3/20 service starts
+    # deadlocked in SubState=start with geoclue/pool-0/pool-1 blocked in
+    # futex_do_wait while NetworkManager, ModemManager, Avahi, and wpa_supplicant
+    # were already active; non-deadlocked starts completed in ~49-180 ms.
+    # Resolute 2.0.8 (same geoclue-2.0 2.7.2-2ubuntu3, libglib2.0-0t64
+    # 2.88.0-1ubuntu0.1) is unaffected.
     # The main thread owns VFS singleton initialization and waits for GIO's
     # module lock; proxy initialization holds that lock and waits for VFS.
     # GLib e73abdb88ff8 introduced the asynchronous network-monitor path.
@@ -30,6 +41,35 @@ class JournalChecks:
     # and adopt Ubuntu's fixed package when available. Remove any temporary
     # backport only after verifying upgrades to the official package. Delete
     # this note once the fix is shipped and the original failure is retested.
+    def _capture_geoclue_diagnostics_if_detected(
+        self,
+        vm: QemuVm,
+        verdict: JournalVerdict,
+        artifacts: Path,
+        *,
+        prefix: str,
+    ) -> dict[str, object]:
+        classification = classify_scoped_journal_blockers(verdict)
+        if classification["geoclue_timeout_detected"]:
+            assert vm.serial is not None
+            try:
+                result = vm.serial.run(
+                    render_geoclue_diagnostics_script(),
+                    timeout=45,
+                    check=False,
+                )
+                diagnostics = parse_geoclue_diagnostics(result.stdout)
+                diagnostics["collector_returncode"] = result.returncode
+                (artifacts / f"{prefix}-geoclue-diagnostics.json").write_text(
+                    json.dumps(diagnostics, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+            except Exception as error:
+                (artifacts / f"{prefix}-geoclue-diagnostics-error.txt").write_text(
+                    f"{type(error).__name__}: {error}\n",
+                    encoding="utf-8",
+                )
+        return classification
     def _capture_journal_cursors(self, vm: QemuVm) -> dict[str, str]:
         assert vm.serial is not None
         command = (
@@ -133,6 +173,17 @@ class JournalChecks:
             render_verdict(verdict), encoding="utf-8"
         )
         if not verdict.passed:
+            classification = self._capture_geoclue_diagnostics_if_detected(
+                vm, verdict, artifacts, prefix="desktop-actions"
+            )
+            if classification["geoclue_timeout_detected"]:
+                raise TestFailure(
+                    f"Installed desktop actions produced {len(verdict.blockers)} "
+                    "release-blocking journal error(s), including a geoclue.service "
+                    "background startup timeout; inspect "
+                    "desktop-actions-journal-verdict.json and "
+                    "desktop-actions-geoclue-diagnostics.json"
+                )
             raise TestFailure(
                 f"Installed desktop actions produced {len(verdict.blockers)} "
                 "release-blocking journal error(s); inspect "
@@ -327,9 +378,19 @@ printf 'input-sources=%s\n' "$sources"
                 "health check failed"
             )
         if not verdict.passed:
-            failures.append(
-                f"{len(verdict.blockers)} unexpected journal/systemd blocker(s)"
+            classification = self._capture_geoclue_diagnostics_if_detected(
+                vm, verdict, artifacts, prefix="installed"
             )
+            if classification["geoclue_timeout_detected"]:
+                failures.append(
+                    f"{len(verdict.blockers)} unexpected journal/systemd blocker(s) "
+                    "(including geoclue.service startup timeout; inspect "
+                    "installed-geoclue-diagnostics.json)"
+                )
+            else:
+                failures.append(
+                    f"{len(verdict.blockers)} unexpected journal/systemd blocker(s)"
+                )
         if failures:
             raise TestFailure(
                 "; ".join(failures)
