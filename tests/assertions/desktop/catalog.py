@@ -1,6 +1,11 @@
 """Versioned public artifacts and desktop integration identifiers."""
 
 _SOFTWARE_SEARCH_PROVIDER_ID = "org.gnome.Software.desktop"
+_APP_CENTER_SEARCH_PROVIDER_ID = "com.anduinos.AppCenter.desktop"
+_STORE_SEARCH_PROVIDER_IDS = (
+    _SOFTWARE_SEARCH_PROVIDER_ID,
+    _APP_CENTER_SEARCH_PROVIDER_ID,
+)
 
 _CPU_Z_VERSION = "2.20.2"
 _CPU_Z_ARCHIVE = f"cpu-z_{_CPU_Z_VERSION}-en.zip"

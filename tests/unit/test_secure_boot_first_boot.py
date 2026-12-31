@@ -116,6 +116,19 @@ class SecureBootFirstBootTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             validate_ui(names | {translate("Repair Driver Signatures")}, translate)
 
+    def test_vm_exempt_rejects_software_rendering_false_positive_warnings(self):
+        for warning in ("Software rendering", "Graphics acceleration unavailable"):
+            with self.subTest(warning=warning), self.assertRaisesRegex(
+                ValueError, "software-rendering warnings"
+            ):
+                validate_ui(self.names | {warning})
+        translate = lambda text: "zh:" + text
+        localized = {translate(text) for text in self.names}
+        with self.assertRaisesRegex(ValueError, "software-rendering warnings"):
+            validate_ui(localized | {translate("Graphics acceleration unavailable")}, translate)
+        # Non-VM callers can opt out explicitly.
+        validate_ui(self.names | {"Software rendering"}, vm_exempt=False)
+
     def test_offline_sb_case_and_all_mok_cases_assert_real_first_boot_ui(self):
         matrix = TestMatrix.load(Path(__file__).resolve().parents[1] / "cases/install.json")
         self.assertEqual("123456", matrix.defaults.mok_password)

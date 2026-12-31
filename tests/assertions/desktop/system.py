@@ -11,13 +11,34 @@ from .catalog import *  # noqa: F403
 
 
 def _validate_search_provider_preflight(output: str, returncode: int) -> None:
-    """Reject a Software provider which crashed and merely restarted."""
+    """Reject a store search provider which crashed or failed to return results."""
 
     if returncode != 0:
         raise TestFailure(
-            "GNOME Software search provider did not reach a stable session state:\n"
+            "Store search provider did not reach a stable session state:\n"
             + output[-8000:]
         )
+
+    if "store_backend=app-center" in output:
+        ver = re.search(
+            r"^package=anduinos-app-center version=(?P<version>[^ ]+)$",
+            output,
+            re.MULTILINE,
+        )
+        if ver is None or ver.group("version") == "missing":
+            raise TestFailure(
+                "App Center search-provider preflight did not record installed package version"
+            )
+        if (
+            "search-provider=ready" not in output
+            or "boxes-hit=org.gnome.Boxes" not in output
+            or "boxes-name=GNOME Boxes" not in output
+        ):
+            raise TestFailure(
+                "App Center SearchProvider2 preflight did not verify boxes -> GNOME Boxes:\n"
+                + output[-4000:]
+            )
+        return
 
     expected_packages = {
         "gnome-software",
@@ -119,20 +140,24 @@ def _validate_local_search_provider_isolation_configuration(
     output: str,
     returncode: int,
 ) -> None:
-    """Require the exact Software provider to be disabled before login."""
+    """Require every installed store provider to be disabled before login."""
 
     if returncode != 0:
         raise TestFailure(
             "Could not configure local-search provider isolation before login:\n"
             + output[-4000:]
         )
-    if f"provider={_SOFTWARE_SEARCH_PROVIDER_ID}" not in output:
+    declared = [
+        match.group("provider")
+        for match in re.finditer(r"^provider=(?P<provider>\S+)$", output, re.MULTILINE)
+    ]
+    if not declared or any(item not in _STORE_SEARCH_PROVIDER_IDS for item in declared):
         raise TestFailure("Local-search isolation resolved an unexpected provider")
     configured = re.search(r"^configured=(?P<value>.+)$", output, re.MULTILINE)
-    if configured is None or _SOFTWARE_SEARCH_PROVIDER_ID not in configured.group(
-        "value"
+    if configured is None or any(
+        item not in configured.group("value") for item in declared
     ):
-        raise TestFailure("GNOME Software was not disabled for local ArcMenu search")
+        raise TestFailure("Store search provider was not disabled for local ArcMenu search")
 
 
 def _validate_local_search_provider_runtime_isolation(
@@ -146,6 +171,12 @@ def _validate_local_search_provider_runtime_isolation(
             "Could not enforce local-search provider isolation:\n" + output[-4000:]
         )
     configured = re.search(r"^configured=(?P<value>.+)$", output, re.MULTILINE)
+    if "store_backend=app-center" in output:
+        if configured is None or _APP_CENTER_SEARCH_PROVIDER_ID not in configured.group("value"):
+            raise TestFailure("Local ArcMenu search lost its App Center search-provider isolation")
+        if "after_pid=0" not in output:
+            raise TestFailure("App Center search provider is still active during local ArcMenu search")
+        return
     after = re.search(
         r"^after_load=(?P<load>[^ ]+) after_state=(?P<state>[^ ]+) "
         r"after_pid=(?P<pid>[0-9]+)$",
@@ -169,13 +200,19 @@ def _validate_local_search_provider_post_action_isolation(
     output: str,
     returncode: int,
 ) -> None:
-    """Require Software to remain masked and inactive after the action."""
+    """Require store providers to remain isolated and inactive after the action."""
 
     if returncode != 0:
         raise TestFailure(
             "Could not verify local-search provider isolation:\n" + output[-4000:]
         )
     configured = re.search(r"^configured=(?P<value>.+)$", output, re.MULTILINE)
+    if "store_backend=app-center" in output:
+        if configured is None or _APP_CENTER_SEARCH_PROVIDER_ID not in configured.group("value"):
+            raise TestFailure("Local ArcMenu search lost its App Center search-provider isolation")
+        if "pid=0" not in output:
+            raise TestFailure("Local ArcMenu search activated App Center search provider")
+        return
     state = re.search(
         r"^load=(?P<load>[^ ]+) state=(?P<state>[^ ]+) pid=(?P<pid>[0-9]+)$",
         output,

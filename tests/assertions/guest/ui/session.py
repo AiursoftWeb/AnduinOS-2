@@ -752,6 +752,7 @@ FIRST_PARTY_GUI_APPS: tuple[tuple[str, str, bool], ...] = (
     ("ufwall-gtk", "ufwall-gtk", True),
     ("yubikey-manager", "anduinos-yubikey-manager", True),
     ("torrent-client", "anduinos-torrent-client", False),
+    ("app-center", "anduinos-app-center", False),
 )
 
 _FIRST_PARTY_GUI_FATAL_RE = re.compile(
@@ -854,6 +855,59 @@ def _first_party_gui_fatal_lines(output: str) -> list[str]:
         for line in output.splitlines()
         if _FIRST_PARTY_GUI_FATAL_RE.search(line)
     ]
+
+
+def _visible_process_labels(pgid: int) -> set[str]:
+    """Collect visible accessible labels owned by process group ``pgid``."""
+
+    labels: set[str] = set()
+    for app_node in children(desktop()):
+        try:
+            app_pid = app_node.get_process_id()
+        except Exception:
+            continue
+        if not _same_process_group(app_pid, pgid):
+            continue
+        for item in walk(app_node, maximum=2500):
+            if showing(item):
+                text = name(item)
+                if text:
+                    labels.add(text)
+    return labels
+
+
+def _driver_center_software_rendering_warnings_in_vm(pgid: int) -> list[str]:
+    """Return any false-positive llvmpipe warning labels shown inside a VM."""
+
+    import gettext
+
+    virt = subprocess.run(
+        ["systemd-detect-virt"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if virt.returncode != 0:
+        return []
+    translate = gettext.translation(
+        "anduinos-driver-center", "/usr/share/locale", fallback=True
+    ).gettext
+    scanning_labels = {
+        "Scanning for drivers",
+        translate("Scanning for drivers"),
+    }
+    deadline = time.monotonic() + 12.0
+    labels = _visible_process_labels(pgid)
+    while time.monotonic() < deadline and (labels & scanning_labels):
+        time.sleep(0.4)
+        labels = _visible_process_labels(pgid)
+    forbidden = {
+        "Software rendering",
+        "Graphics acceleration unavailable",
+        translate("Software rendering"),
+        translate("Graphics acceleration unavailable"),
+    }
+    return sorted(labels & forbidden)
 
 
 def exercise_first_party_gui_smoke(evidence: Path) -> None:
@@ -989,6 +1043,26 @@ def exercise_first_party_gui_smoke(evidence: Path) -> None:
                     )
                     continue
 
+                extra_fields: dict[str, object] = {}
+                if app_id == "driver-center":
+                    sw_warnings = _driver_center_software_rendering_warnings_in_vm(pgid)
+                    if sw_warnings:
+                        dump_accessibility(evidence / "first-party-gui-driver-center-sw-warn.txt")
+                        failures.append(
+                            "driver-center: showed unexpected llvmpipe software rendering "
+                            f"warning inside a virtual machine: {sw_warnings!r}"
+                        )
+                        event(
+                            "first-party-gui-app",
+                            app=app_id,
+                            command=command,
+                            status="failed",
+                            reason="unexpected-software-rendering-warning-in-vm",
+                            warnings=sw_warnings,
+                        )
+                        continue
+                    extra_fields["software_rendering_warning_absent"] = True
+
                 atspi_app, window_title, bounds = window
                 verified.append(app_id)
                 event(
@@ -1000,6 +1074,7 @@ def exercise_first_party_gui_smoke(evidence: Path) -> None:
                     window_title=window_title,
                     bounds=bounds,
                     startup_seconds=round(elapsed, 3),
+                    **extra_fields,
                 )
             finally:
                 _terminate_process_group(process, pgid)

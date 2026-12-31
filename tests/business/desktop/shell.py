@@ -460,13 +460,46 @@ class ShellChecks:
             validator=_validate_desktop_terminal_events,
         )
 
+    def _detect_store_backend(self, vm: QemuVm, artifacts: Path) -> str:
+        """Detect whether this image ships anduinos-app-center or legacy gnome-software."""
+
+        assert vm.serial is not None
+        probe = vm.serial.run(
+            "set -euo pipefail\n"
+            "has_ac=no\n"
+            "has_gs=no\n"
+            "if dpkg-query -W -f='${db:Status-Abbrev}\\n' anduinos-app-center 2>/dev/null | grep -Eq '^(ii|hi)$'; then has_ac=yes; fi\n"
+            "if dpkg-query -W -f='${db:Status-Abbrev}\\n' gnome-software 2>/dev/null | grep -Eq '^(ii|hi)$'; then has_gs=yes; fi\n"
+            "printf 'has-app-center=%s\\nhas-gnome-software=%s\\n' \"$has_ac\" \"$has_gs\"\n"
+            "if [ \"$has_ac\" = yes ]; then\n"
+            "  printf 'store-backend=app-center\\n'\n"
+            "elif [ \"$has_gs\" = yes ]; then\n"
+            "  printf 'store-backend=gnome-software\\n'\n"
+            "else\n"
+            "  printf 'store-backend=none\\n'\n"
+            "  exit 1\n"
+            "fi",
+            timeout=30,
+        )
+        (artifacts / "store-search-backend.txt").write_text(
+            probe.stdout + "\n", encoding="utf-8"
+        )
+        if "store-backend=app-center" in probe.stdout:
+            return "app-center"
+        if "store-backend=gnome-software" in probe.stdout:
+            return "gnome-software"
+        raise TestFailure(
+            "Neither anduinos-app-center nor gnome-software is installed:\n"
+            + probe.stdout[-2000:]
+        )
+
     def _exercise_store_search(
         self,
         vm: QemuVm,
         base: PromotedBase,
         artifacts: Path,
     ) -> None:
-        """Open Inkscape's cached Software details with the VM link down."""
+        """Exercise offline store search (App Center boxes->GNOME Boxes, or 2.0/2.1 gnome-software Inkscape)."""
 
         assert vm.qmp is not None and vm.serial is not None
         vm.qmp.set_link("nic0", up=False)
@@ -497,12 +530,73 @@ class ShellChecks:
             encoding="utf-8",
         )
 
+        backend = self._detect_store_backend(vm, artifacts)
+        if backend == "app-center":
+            dbus_check = vm.serial.run(
+                _desktop_command(
+                    self.username,
+                    (
+                        "bash",
+                        "-lc",
+                        "set -euo pipefail; "
+                        "ids=$(timeout 30 gdbus call --session "
+                        "--dest com.anduinos.AppCenter.SearchProvider "
+                        "--object-path /com/anduinos/AppCenter/SearchProvider "
+                        "--method org.gnome.Shell.SearchProvider2.GetInitialResultSet "
+                        "\"['boxes']\"); "
+                        "printf 'dbus-ids=%s\\n' \"$ids\"; "
+                        "printf '%s\\n' \"$ids\" | grep -Fq 'org.gnome.Boxes'; "
+                        "metas=$(timeout 30 gdbus call --session "
+                        "--dest com.anduinos.AppCenter.SearchProvider "
+                        "--object-path /com/anduinos/AppCenter/SearchProvider "
+                        "--method org.gnome.Shell.SearchProvider2.GetResultMetas "
+                        "\"['org.gnome.Boxes']\"); "
+                        "printf 'dbus-metas=%s\\n' \"$metas\"; "
+                        "printf '%s\\n' \"$metas\" | grep -Fq 'GNOME Boxes'; "
+                        "printf 'app-center-dbus-search=passed\\n'",
+                    ),
+                ),
+                timeout=60,
+                check=False,
+            )
+            (artifacts / "app-center-dbus-search.txt").write_text(
+                dbus_check.stdout + "\n", encoding="utf-8"
+            )
+            if (
+                dbus_check.returncode != 0
+                or "app-center-dbus-search=passed" not in dbus_check.stdout
+            ):
+                raise TestFailure(
+                    "App Center SearchProvider2 offline D-Bus query for 'boxes' did not return GNOME Boxes:\n"
+                    + dbus_check.stdout[-4000:]
+                )
+            self._run_shell_driver(
+                vm,
+                base,
+                artifacts,
+                mode="shell-store-search",
+                validator=lambda output: _validate_store_search_events(
+                    output,
+                    "GNOME Boxes",
+                    query="boxes",
+                    expected_store="app-center",
+                ),
+                expected="GNOME Boxes",
+                query="boxes",
+                text_inputs={"store-search-text": "boxes"},
+            )
+            return
+
         self._run_shell_driver(
             vm,
             base,
             artifacts,
             mode="shell-store-search",
-            validator=_validate_store_search_events,
+            validator=lambda output: _validate_store_search_events(
+                output,
+                "Inkscape",
+                expected_store="gnome-software",
+            ),
             expected="Inkscape",
             text_inputs={"store-search-text": "Inkscape"},
         )
@@ -705,6 +799,7 @@ class ShellChecks:
         validator: Callable[[str], object],
         text_inputs: dict[str, str] | None = None,
         expected: str = "",
+        query: str = "",
         secret_texts: dict[str, str] | None = None,
         screenshot_validator: Callable[[Path, object], None] | None = None,
         timeout: int = 240,
@@ -733,17 +828,20 @@ class ShellChecks:
                 scope="shell-search-provider-preflight",
             )
         cursors = self._journal_cursors(vm)
+        driver_args: tuple[str, ...] = (
+            "python3",
+            f"{remote}/atspi_driver.py",
+            mode,
+            "--evidence",
+            f"{remote}/evidence/{mode}",
+            "--expected",
+            expected,
+        )
+        if query:
+            driver_args += ("--query", query)
         command = _desktop_command(
             self.username,
-            (
-                "python3",
-                f"{remote}/atspi_driver.py",
-                mode,
-                "--evidence",
-                f"{remote}/evidence/{mode}",
-                "--expected",
-                expected,
-            ),
+            driver_args,
         )
         result = _run_with_qmp_key_requests(
             vm,
@@ -870,37 +968,46 @@ class ShellChecks:
 
         assert vm.serial is not None
         user = shlex.quote(self.username)
-        provider = shlex.quote(_SOFTWARE_SEARCH_PROVIDER_ID)
         script = f"""
 set -euo pipefail
 user={user}
-provider={provider}
 home=$(getent passwd "$user" | cut -d: -f6)
 test -n "$home"
-provider_file=/usr/share/gnome-shell/search-providers/org.gnome.Software-search-provider.ini
-test -r "$provider_file"
-declared=$(sed -n 's/^DesktopId=//p' "$provider_file")
-test "$declared" = "$provider"
+providers=()
+for provider_file in \
+    /usr/share/gnome-shell/search-providers/org.gnome.Software-search-provider.ini \
+    /usr/share/gnome-shell/search-providers/com.anduinos.AppCenter.search-provider.ini; do
+    if [ -r "$provider_file" ]; then
+        declared=$(sed -n 's/^DesktopId=//p' "$provider_file")
+        test -n "$declared"
+        providers+=("$declared")
+    fi
+done
+test "${{#providers[@]}}" -ge 1
 # Use the installed user bus (dbus-daemon or dbus-broker) before login.
 uid=$(id -u "$user")
 systemctl start "user@$uid.service"
 runuser -u "$user" -- env HOME="$home" \
     XDG_RUNTIME_DIR="/run/user/$uid" \
     DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-    python3 - "$provider" <<'PY'
+    python3 - "${{providers[@]}}" <<'PY'
 import sys
 
 from gi.repository import Gio
 
-provider = sys.argv[1]
+providers = sys.argv[1:]
 settings = Gio.Settings.new("org.gnome.desktop.search-providers")
 disabled = list(settings.get_strv("disabled"))
-if provider not in disabled:
-    disabled.append(provider)
-    if not settings.set_strv("disabled", disabled):
-        raise SystemExit("could not update the disabled search-provider list")
+changed = False
+for provider in providers:
+    if provider not in disabled:
+        disabled.append(provider)
+        changed = True
+if changed and not settings.set_strv("disabled", disabled):
+    raise SystemExit("could not update the disabled search-provider list")
 Gio.Settings.sync()
-print(f"provider={{provider}}")
+for provider in providers:
+    print(f"provider={{provider}}")
 print(f"configured={{settings.get_value('disabled').print_(True)}}")
 PY
 """.strip()
@@ -924,20 +1031,28 @@ PY
         assert vm.serial is not None
         script = """
 set -euo pipefail
-unit=gnome-software.service
-provider=org.gnome.Software.desktop
 configured=$(gsettings get org.gnome.desktop.search-providers disabled)
-before_state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
-before_restarts=$(systemctl --user show "$unit" -p NRestarts --value 2>/dev/null || printf 0)
-systemctl --user mask --runtime --now "$unit"
-after_load=$(systemctl --user show "$unit" -p LoadState --value)
-after_state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
-after_pid=$(systemctl --user show "$unit" -p MainPID --value 2>/dev/null || printf 0)
-printf 'provider=%s\nconfigured=%s\n' "$provider" "$configured"
-printf 'before_state=%s before_restarts=%s\n' \
-    "$before_state" "$before_restarts"
-printf 'after_load=%s after_state=%s after_pid=%s\n' \
-    "$after_load" "$after_state" "$after_pid"
+if [ -r /usr/share/gnome-shell/search-providers/org.gnome.Software-search-provider.ini ]; then
+    unit=gnome-software.service
+    provider=org.gnome.Software.desktop
+    before_state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
+    before_restarts=$(systemctl --user show "$unit" -p NRestarts --value 2>/dev/null || printf 0)
+    systemctl --user mask --runtime --now "$unit"
+    after_load=$(systemctl --user show "$unit" -p LoadState --value)
+    after_state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
+    after_pid=$(systemctl --user show "$unit" -p MainPID --value 2>/dev/null || printf 0)
+    printf 'provider=%s\nconfigured=%s\n' "$provider" "$configured"
+    printf 'before_state=%s before_restarts=%s\n' \
+        "$before_state" "$before_restarts"
+    printf 'after_load=%s after_state=%s after_pid=%s\n' \
+        "$after_load" "$after_state" "$after_pid"
+else
+    provider=com.anduinos.AppCenter.desktop
+    pkill -f '/usr/libexec/anduinos-app-center/search-provider' 2>/dev/null || true
+    after_pid=$(pgrep -f '/usr/libexec/anduinos-app-center/search-provider' | head -n1 || printf 0)
+    printf 'store_backend=app-center\nprovider=%s\nconfigured=%s\nafter_pid=%s\n' \
+        "$provider" "$configured" "${after_pid:-0}"
+fi
 """.strip()
         result = vm.serial.run(
             _desktop_command(self.username, ("bash", "-lc", script)),
@@ -963,14 +1078,21 @@ printf 'after_load=%s after_state=%s after_pid=%s\n' \
         assert vm.serial is not None
         script = """
 set -euo pipefail
-unit=gnome-software.service
-provider=org.gnome.Software.desktop
 configured=$(gsettings get org.gnome.desktop.search-providers disabled)
-load=$(systemctl --user show "$unit" -p LoadState --value)
-state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
-pid=$(systemctl --user show "$unit" -p MainPID --value 2>/dev/null || printf 0)
-printf 'provider=%s\nconfigured=%s\n' "$provider" "$configured"
-printf 'load=%s state=%s pid=%s\n' "$load" "$state" "$pid"
+if [ -r /usr/share/gnome-shell/search-providers/org.gnome.Software-search-provider.ini ]; then
+    unit=gnome-software.service
+    provider=org.gnome.Software.desktop
+    load=$(systemctl --user show "$unit" -p LoadState --value)
+    state=$(systemctl --user is-active "$unit" 2>/dev/null || true)
+    pid=$(systemctl --user show "$unit" -p MainPID --value 2>/dev/null || printf 0)
+    printf 'provider=%s\nconfigured=%s\n' "$provider" "$configured"
+    printf 'load=%s state=%s pid=%s\n' "$load" "$state" "$pid"
+else
+    provider=com.anduinos.AppCenter.desktop
+    pid=$(pgrep -f '/usr/libexec/anduinos-app-center/search-provider' | head -n1 || printf 0)
+    printf 'store_backend=app-center\nprovider=%s\nconfigured=%s\npid=%s\n' \
+        "$provider" "$configured" "${pid:-0}"
+fi
 """.strip()
         result = vm.serial.run(
             _desktop_command(self.username, ("bash", "-lc", script)),
@@ -1009,6 +1131,32 @@ printf 'load=%s state=%s pid=%s\n' "$load" "$state" "$pid"
         assert vm.serial is not None
         script = """
 set -uo pipefail
+if dpkg-query -W -f='${db:Status-Abbrev}\n' anduinos-app-center 2>/dev/null | grep -Eq '^(ii|hi)$'; then
+    ac_ver=$(dpkg-query -W -f='${Version}' anduinos-app-center 2>/dev/null || true)
+    printf 'store_backend=app-center\npackage=anduinos-app-center version=%s\n' "${ac_ver:-missing}"
+    ids=$(timeout 60 gdbus call --session \
+        --dest com.anduinos.AppCenter.SearchProvider \
+        --object-path /com/anduinos/AppCenter/SearchProvider \
+        --method org.gnome.Shell.SearchProvider2.GetInitialResultSet \
+        "['boxes']" 2>&1) || { printf 'search-provider=query-failed\n%s\n' "$ids"; exit 1; }
+    printf 'boxes-ids=%s\n' "$ids"
+    if ! printf '%s\n' "$ids" | grep -Fq 'org.gnome.Boxes'; then
+        printf 'search-provider=missing-boxes\n'
+        exit 1
+    fi
+    metas=$(timeout 60 gdbus call --session \
+        --dest com.anduinos.AppCenter.SearchProvider \
+        --object-path /com/anduinos/AppCenter/SearchProvider \
+        --method org.gnome.Shell.SearchProvider2.GetResultMetas \
+        "['org.gnome.Boxes']" 2>&1) || { printf 'search-provider=metas-failed\n%s\n' "$metas"; exit 1; }
+    printf 'boxes-metas=%s\n' "$metas"
+    if ! printf '%s\n' "$metas" | grep -Fq 'GNOME Boxes'; then
+        printf 'search-provider=missing-boxes-meta\n'
+        exit 1
+    fi
+    printf 'boxes-hit=org.gnome.Boxes\nboxes-name=GNOME Boxes\nsearch-provider=ready\n'
+    exit 0
+fi
 unit=gnome-software.service
 for package in gnome-software gnome-software-plugin-deb packagekit libpackagekit-glib2-18; do
     version=$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || true)

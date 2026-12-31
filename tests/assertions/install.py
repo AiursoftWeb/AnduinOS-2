@@ -173,6 +173,8 @@ RELEASE_CONTRACT_CHECKS = (
     "desktop.driver-center-nvidia",
     "desktop.driver-center-fingerprint",
     "desktop.driver-center-displays",
+    "desktop.driver-center-software-rendering",
+    "desktop.app-center-search-provider",
     "desktop.swapcontrol-memory-protection",
     "storage.btrfs-nocow-policy",
     "storage.io-scheduler-rules",
@@ -1126,6 +1128,7 @@ def _encrypted_storage_and_trim_contract_script(
     return r"""
 set -euo pipefail
 python3 - <<'ENCRYPTED'
+import json
 import os
 import re
 import subprocess
@@ -1240,16 +1243,34 @@ assert f'rd.luks.uuid=luks-{luks_uuid}' in grub_enc
 cmdline = Path('/proc/cmdline').read_text(encoding='utf-8')
 assert f'rd.luks.uuid=luks-{luks_uuid}' in cmdline, cmdline
 
-efi_stub = Path('/boot/efi/EFI/AnduinOS/grub.cfg').read_text(encoding='utf-8')
+efi_stub = Path('/boot/efi/EFI/AnduinOS/grub.cfg').read_text(encoding='utf-8').strip()
 expected_dir = '/@root/boot/grub' if filesystem == 'btrfs' else '/boot/grub'
 luks_nodash = luks_uuid.replace('-', '')
 assert f'anduinos_unlock {luks_nodash} {root_fs_uuid} {expected_dir}' in efi_stub, efi_stub
+assert len(efi_stub.split()) == 5, f'Expected 4-arg anduinos_unlock stub (no legacy $5 keyboard): {efi_stub}'
+
+grub_efis = sorted(Path('/boot/efi/EFI/AnduinOS').glob('grub*.efi'))
+assert len(grub_efis) == 1, grub_efis
+grub_efi_bytes = grub_efis[0].read_bytes()
+assert b'set gfxmode=1920x1080,auto' in grub_efi_bytes, 'missing 1080p graphical unlock cap'
+assert b'sleep --interruptible 1' in grub_efi_bytes, 'missing silent Esc text fallback window'
+assert b'save_env' not in grub_efi_bytes, 'GRUB EFI must not write to ESP during boot (save_env found)'
+
+luks_meta = json.loads(output('cryptsetup', 'luksDump', '--dump-json-metadata', container_dev))
+tok0 = luks_meta.get('tokens', {}).get('0', {})
+assert tok0.get('type') == 'anduinos-credentials' and tok0.get('version', 0) >= 2, tok0
+assert tok0.get('recovery_format') == 'alpha48' and tok0.get('pending') is None, tok0
+for human_role in ('password', 'recovery'):
+    slot_id = tok0.get('roles', {}).get(human_role)
+    assert slot_id in luks_meta.get('keyslots', {}), (human_role, tok0)
+    kdf = luks_meta['keyslots'][slot_id]['kdf']
+    assert kdf.get('type') == 'argon2id' and kdf.get('memory') == 65536, (human_role, kdf)
 
 unlock_env = Path('/boot/efi/EFI/AnduinOS/unlock-grubenv')
 assert not unlock_env.is_symlink() and unlock_env.is_file(), unlock_env
 unlock_env_raw = unlock_env.read_bytes()
 assert len(unlock_env_raw) == 1024 and unlock_env_raw.startswith(b'# GRUB Environment Block\n'), len(unlock_env_raw)
-assert b'anduinos_unlock_gfx_pending=0\n' in unlock_env_raw, unlock_env_raw[:160]
+assert b'anduinos_unlock_gfx_pending' not in unlock_env_raw, unlock_env_raw[:160]
 assert b'anduinos_unlock_mode=text' not in unlock_env_raw, unlock_env_raw[:160]
 if Path('/boot/efi/EFI/BOOT/grub.cfg').is_file():
     fallback_env = Path('/boot/efi/EFI/BOOT/unlock-grubenv')
@@ -2781,6 +2802,187 @@ assert zh.gettext("Refresh rate may be set too low") == "刷新率可能设置�
 
 print("driver-center-displays=passed")
 PY
+"""
+    elif identifier == "desktop.driver-center-software-rendering":
+        script = r"""
+set -euo pipefail
+dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' anduinos-driver-center | grep -Eq '^(ii|hi) '
+
+python3 - <<'PY'
+import gettext
+import subprocess
+from anduinos_driver_center.core import (
+    SoftwareRenderingState,
+    detect_software_rendering,
+    is_llvmpipe_renderer,
+    parse_gl_renderer,
+)
+
+# 1. Live VM exemption: inside QEMU/KVM, systemd-detect-virt succeeds and
+#    detect_software_rendering() must skip without false-positive warning.
+virt = subprocess.run(["systemd-detect-virt"], capture_output=True, text=True, check=False)
+live = detect_software_rendering()
+assert isinstance(live, SoftwareRenderingState), live
+if virt.returncode == 0:
+    assert live.virtualized is True and live.active is False, (virt.stdout, live)
+    assert bool(live.virtualization), live
+
+# 2. Deterministic precision matrix via injectable Runner.
+class _FakeRunner:
+    def __init__(self, responses):
+        self._responses = responses
+
+    def run(self, argv, timeout=None):
+        key = tuple(argv)
+        if key in self._responses:
+            rc, out = self._responses[key]
+        else:
+            rc, out = (127, "")
+        return subprocess.CompletedProcess(argv, rc, out, "")
+
+# Bare metal + llvmpipe via glxinfo -> active warning.
+bare_llvmpipe = detect_software_rendering(_FakeRunner({
+    ("systemd-detect-virt",): (1, "none\n"),
+    ("glxinfo", "-B"): (0, "OpenGL renderer string: llvmpipe (LLVM 19.1.7, 256 bits)\n"),
+}))
+assert bare_llvmpipe.active is True and bare_llvmpipe.virtualized is False, bare_llvmpipe
+assert bare_llvmpipe.renderer and is_llvmpipe_renderer(bare_llvmpipe.renderer), bare_llvmpipe
+
+# Bare metal + real GPU -> no warning.
+bare_gpu = detect_software_rendering(_FakeRunner({
+    ("systemd-detect-virt",): (1, "none\n"),
+    ("glxinfo", "-B"): (0, "OpenGL renderer string: NVIDIA GeForce RTX 4090/PCIe/SSE2\n"),
+}))
+assert bare_gpu.active is False and bare_gpu.virtualized is False, bare_gpu
+assert parse_gl_renderer("OpenGL renderer string: Mesa Intel(R) Graphics\n") == "Mesa Intel(R) Graphics"
+
+# Bare metal + glxinfo missing + eglinfo llvmpipe fallback -> active warning.
+bare_egl = detect_software_rendering(_FakeRunner({
+    ("systemd-detect-virt",): (1, "none\n"),
+    ("eglinfo", "-B"): (0, "OpenGL renderer string: llvmpipe (LLVM 19.1.7, 128 bits)\n"),
+}))
+assert bare_egl.active is True and bare_egl.virtualized is False, bare_egl
+
+# Container / VM -> exempt (active=False, virtualized=True).
+container = detect_software_rendering(_FakeRunner({
+    ("systemd-detect-virt",): (0, "docker\n"),
+    ("glxinfo", "-B"): (0, "OpenGL renderer string: llvmpipe (LLVM 19.1.7, 256 bits)\n"),
+}))
+assert container.active is False and container.virtualized is True and container.virtualization == "docker", container
+
+# Unknown virtualization probe -> fail-closed (no false warning).
+unknown = detect_software_rendering(_FakeRunner({
+    ("systemd-detect-virt",): (2, "\n"),
+    ("glxinfo", "-B"): (0, "OpenGL renderer string: llvmpipe (LLVM 19.1.7, 256 bits)\n"),
+}))
+assert unknown.active is False and unknown.virtualized is False, unknown
+
+# 3. Verify compiled zh_CN localization is installed on the target image.
+zh = gettext.translation("anduinos-driver-center", "/usr/share/locale", languages=["zh_CN"])
+for msgid in ("Software rendering", "Graphics acceleration unavailable"):
+    translated = zh.gettext(msgid)
+    assert translated and translated != msgid, (msgid, translated)
+
+print(
+    f"driver-center-software-rendering=passed live_virtualized={live.virtualized} "
+    f"live_virt={live.virtualization or 'none'} live_active={live.active}"
+)
+PY
+"""
+    elif identifier == "desktop.app-center-search-provider":
+        script = r"""
+set -euo pipefail
+if dpkg-query -W -f='${db:Status-Abbrev}\n' anduinos-app-center 2>/dev/null | grep -Eq '^(ii|hi)$'; then
+    dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' anduinos-app-center
+    exe=/usr/libexec/anduinos-app-center/search-provider
+    dbus_svc=/usr/share/dbus-1/services/com.anduinos.AppCenter.SearchProvider.service
+    provider_ini=/usr/share/gnome-shell/search-providers/com.anduinos.AppCenter.search-provider.ini
+    test -x "$exe"
+    test -s "$dbus_svc"
+    test -s "$provider_ini"
+    grep -Fxq 'DesktopId=com.anduinos.AppCenter.desktop' "$provider_ini"
+    grep -Fxq 'BusName=com.anduinos.AppCenter.SearchProvider' "$provider_ini"
+    grep -Fxq 'ObjectPath=/com/anduinos/AppCenter/SearchProvider' "$provider_ini"
+    grep -Fxq 'Version=2' "$provider_ini"
+    grep -Fxq 'DefaultDisabled=false' "$provider_ini"
+    grep -Fq 'Name=com.anduinos.AppCenter.SearchProvider' "$dbus_svc"
+    grep -Fq "Exec=$exe" "$dbus_svc"
+
+    python3 - <<'PY'
+import gzip
+import platform
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from anduinos_app_center.flatpak_env import FlatpakEnvironment
+from anduinos_app_center.search_provider import (
+    BUS_NAME,
+    OBJECT_PATH,
+    AppCenterSearchProvider,
+)
+
+# Zero-GTK guarantee: importing SearchProvider2 must not pull in GTK4/Adwaita.
+assert "gi.repository.Gtk" not in sys.modules, "search_provider must stay zero-GTK"
+assert "gi.repository.Adw" not in sys.modules, "search_provider must stay zero-Adwaita"
+assert BUS_NAME == "com.anduinos.AppCenter.SearchProvider"
+assert OBJECT_PATH == "/com/anduinos/AppCenter/SearchProvider"
+
+# Offline FTS5 SearchProvider2 contract: searching 'boxes' hits 'GNOME Boxes',
+# installed apps and native Firefox are excluded.
+sample_xml = '''<?xml version="1.0" encoding="UTF-8"?>
+<components version="0.14" origin="flathub">
+  <component type="desktop-application">
+    <id>org.gnome.Boxes</id>
+    <name>GNOME Boxes</name>
+    <summary>Virtualization made simple</summary>
+    <keywords><keyword>boxes</keyword><keyword>vm</keyword></keywords>
+  </component>
+  <component type="desktop-application">
+    <id>org.mozilla.firefox</id>
+    <name>Firefox</name>
+    <summary>Web Browser</summary>
+  </component>
+</components>
+'''
+arch = "aarch64" if platform.machine() == "aarch64" else "x86_64"
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    sys_root = root / "sys-flatpak"
+    usr_root = root / "usr-flatpak"
+    active_dir = sys_root / "appstream" / "flathub" / arch / "active"
+    active_dir.mkdir(parents=True, exist_ok=True)
+    with gzip.open(active_dir / "appstream.xml.gz", "wb") as gz:
+        gz.write(sample_xml.encode("utf-8"))
+    env = FlatpakEnvironment(
+        system_root=sys_root,
+        user_root=usr_root,
+        runner=lambda cmd, _t: subprocess.CompletedProcess(cmd, 1, "", "offline"),
+    )
+    provider = AppCenterSearchProvider(
+        lambda: None,
+        flatpak_env=env,
+        cache_root=root / "cache",
+        locale_tag="en_US",
+        installed_ids_fn=set,
+        spawn_fn=lambda argv, ts: None,
+    )
+    ids = provider.search_result_ids(["boxes"])
+    assert ids and ids[0] == "org.gnome.Boxes", ids
+    metas = provider.result_metas(["org.gnome.Boxes"])
+    assert len(metas) == 1 and metas[0]["name"].unpack() == "GNOME Boxes", metas
+    assert provider.search_result_ids(["firefox"]) == []
+
+print("app-center-search-provider=passed backend=anduinos-app-center")
+PY
+else
+    # Transition compatibility for 2.0/2.1 images still shipping gnome-software by default.
+    dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' gnome-software | grep -Eq '^(ii|hi) '
+    gs_ini=/usr/share/gnome-shell/search-providers/org.gnome.Software-search-provider.ini
+    test -s "$gs_ini"
+    grep -Fxq 'DesktopId=org.gnome.Software.desktop' "$gs_ini"
+    printf 'app-center-search-provider=passed backend=gnome-software transition-compat=yes\n'
+fi
 """
     elif identifier == "desktop.swapcontrol-memory-protection":
         script = r"""

@@ -6,7 +6,7 @@ import shlex
 import tempfile
 import time
 from dataclasses import dataclass
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from .errors import ProtocolError
@@ -225,6 +225,38 @@ def _boot_iso_from_grub_prompt(
         keyboard.close()
 
 
+MAX_GRAPHICAL_UNLOCK_WIDTH = 1920
+MAX_GRAPHICAL_UNLOCK_HEIGHT = 1080
+
+
+def _assert_graphical_unlock_resolution_cap(frame: Path) -> tuple[int, int]:
+    """Enforce Track F's 1080p graphical unlock cap (gfxmode=1920x1080,auto)."""
+
+    width, height = grub_frame_size(frame)
+    if width > MAX_GRAPHICAL_UNLOCK_WIDTH or height > MAX_GRAPHICAL_UNLOCK_HEIGHT:
+        raise ProtocolError(
+            "Graphical GRUB LUKS2 unlock exceeded the 1080p readability cap: "
+            f"{width}x{height} > {MAX_GRAPHICAL_UNLOCK_WIDTH}x{MAX_GRAPHICAL_UNLOCK_HEIGHT}"
+        )
+    return width, height
+
+
+def _submit_grub_unlock_input(
+    qmp: QmpClient,
+    passphrase: str,
+    physical_keys: Sequence[str] | None,
+    *,
+    interval: float = 0.08,
+) -> None:
+    if physical_keys is not None:
+        for key in physical_keys:
+            qmp.send_key(key, hold_ms=10)
+            time.sleep(interval)
+    else:
+        qmp.type_text(passphrase, interval=interval)
+    qmp.send_key("ret", hold_ms=150)
+
+
 def wait_for_grub_graphical_unlock_prompt(
     qmp: QmpClient,
     console: SerialConsole,
@@ -233,6 +265,7 @@ def wait_for_grub_graphical_unlock_prompt(
     artifacts: Path,
     screenshot_callback: Callable[[str], object] | None = None,
     screenshot_name: str = "grub-unlock-prompt",
+    enforce_1080p_cap: bool = True,
 ) -> float:
     """Wait until two consecutive frames show the graphical GRUB LUKS2 unlock prompt."""
 
@@ -253,6 +286,8 @@ def wait_for_grub_graphical_unlock_prompt(
             frame = scratch_dir / f"wait-{frame_index:04d}.ppm"
             qmp.screendump(frame)
             if grub_unlock_prompt_visible(frame):
+                if enforce_1080p_cap:
+                    _assert_graphical_unlock_resolution_cap(frame)
                 stable_prompt_frames += 1
                 if stable_prompt_frames >= 2:
                     if screenshot_callback is not None:
@@ -281,16 +316,21 @@ def unlock_encrypted_grub_text_root(
     screenshot_prefix: str = "grub-text",
     max_attempts: int = 2,
     require_no_hyperfluent_after_unlock: bool = True,
+    physical_keys: Sequence[str] | None = None,
+    trigger_silent_esc: bool = False,
+    esc_fallback_delay: float = 3.0,
 ) -> dict[str, object]:
     """Observe text-mode LUKS2 unlock, submit passphrase, and verify text post-unlock menu."""
 
-    if not passphrase:
+    if not passphrase and not physical_keys:
         raise ProtocolError("Encrypted target boot requires a non-empty disk passphrase")
     started = time.monotonic()
     prompt_detected_at: float | None = None
     text_menu_seen = False
     post_unlock_text_menu_seen = False
     attempts_used = 0
+    esc_presses = 0
+    last_esc_at = 0.0
     with console.capture_output(), tempfile.TemporaryDirectory(
         prefix="anduinos-grub-text-unlock-", dir=artifacts
     ) as scratch:
@@ -311,6 +351,21 @@ def unlock_encrypted_grub_text_root(
                 raise ProtocolError(
                     "Encrypted target emitted a kernel console marker before text GRUB unlock"
                 )
+            if trigger_silent_esc and not text_menu_seen and stable_prompt_frames == 0:
+                handoff_seen = getattr(console, "has_firmware_handoff_marker", None)
+                ready_for_esc = (
+                    True
+                    if handoff_seen is True
+                    else (
+                        handoff_seen is None
+                        or (time.monotonic() - started) >= esc_fallback_delay
+                    )
+                )
+                now = time.monotonic()
+                if ready_for_esc and (now - last_esc_at) >= 0.15:
+                    qmp.send_key("esc", hold_ms=40)
+                    esc_presses += 1
+                    last_esc_at = now
             frame = next_frame()
             if grub_unlock_prompt_visible(frame):
                 if screenshot_callback is not None:
@@ -334,7 +389,7 @@ def unlock_encrypted_grub_text_root(
                 time.sleep(0.4)
             else:
                 stable_prompt_frames = 0
-                time.sleep(0.25)
+                time.sleep(0.1 if trigger_silent_esc else 0.25)
         if prompt_detected_at is None:
             if screenshot_callback is not None:
                 screenshot_callback(f"{screenshot_prefix}-prompt-missing")
@@ -348,14 +403,16 @@ def unlock_encrypted_grub_text_root(
         per_attempt_window = max(60.0, unlock_timeout / max(1, max_attempts))
         for attempt in range(1, max_attempts + 1):
             attempts_used = attempt
-            qmp.type_text(passphrase, interval=0.08)
-            qmp.send_key("ret", hold_ms=150)
+            _submit_grub_unlock_input(qmp, passphrase, physical_keys, interval=0.08)
             attempt_deadline = min(total_deadline, time.monotonic() + per_attempt_window)
             while time.monotonic() < attempt_deadline:
                 if console.has_kernel_console_marker:
                     elapsed = round(time.monotonic() - started, 2)
                     evidence = {
                         "mode": "text",
+                        "triggered_by": "silent-esc" if trigger_silent_esc else "configured-text",
+                        "esc_presses": esc_presses,
+                        "physical_keymap_input": physical_keys is not None,
                         "text_menu_seen": text_menu_seen,
                         "post_unlock_text_menu_seen": post_unlock_text_menu_seen,
                         "prompt_detected_seconds": round(prompt_detected_at, 2),
@@ -484,13 +541,16 @@ def unlock_encrypted_grub_root(
     artifacts: Path,
     screenshot_callback: Callable[[str], object] | None = None,
     max_attempts: int = 2,
+    physical_keys: Sequence[str] | None = None,
+    enforce_1080p_cap: bool = True,
 ) -> None:
     """Observe the graphical GRUB LUKS2 prompt and submit the disk passphrase."""
 
-    if not passphrase:
+    if not passphrase and not physical_keys:
         raise ProtocolError("Encrypted target boot requires a non-empty disk passphrase")
     started = time.monotonic()
     prompt_detected_at: float | None = None
+    prompt_resolution: tuple[int, int] | None = None
     attempts_used = 0
     with console.capture_output(), tempfile.TemporaryDirectory(
         prefix="anduinos-grub-unlock-", dir=artifacts
@@ -514,6 +574,11 @@ def unlock_encrypted_grub_root(
                 )
             frame = next_frame()
             if grub_unlock_prompt_visible(frame):
+                prompt_resolution = (
+                    _assert_graphical_unlock_resolution_cap(frame)
+                    if enforce_1080p_cap
+                    else grub_frame_size(frame)
+                )
                 stable_prompt_frames += 1
                 if stable_prompt_frames >= 2:
                     prompt_detected_at = time.monotonic() - started
@@ -533,16 +598,21 @@ def unlock_encrypted_grub_root(
 
         total_deadline = time.monotonic() + unlock_timeout
         per_attempt_window = max(60.0, unlock_timeout / max(1, max_attempts))
+        res_line = (
+            f"resolution={prompt_resolution[0]}x{prompt_resolution[1]}\n"
+            if prompt_resolution is not None
+            else ""
+        )
         for attempt in range(1, max_attempts + 1):
             attempts_used = attempt
-            qmp.type_text(passphrase, interval=0.08)
-            qmp.send_key("ret", hold_ms=150)
+            _submit_grub_unlock_input(qmp, passphrase, physical_keys, interval=0.08)
             attempt_deadline = min(total_deadline, time.monotonic() + per_attempt_window)
             while time.monotonic() < attempt_deadline:
                 if console.has_kernel_console_marker:
                     elapsed = round(time.monotonic() - started, 2)
                     (artifacts / "grub-unlock.txt").write_text(
                         f"prompt_detected_seconds={prompt_detected_at:.2f}\n"
+                        f"{res_line}"
                         f"attempts={attempts_used}\n"
                         f"kernel_console_reached=yes\n"
                         f"elapsed_seconds={elapsed:.2f}\n",
@@ -561,6 +631,7 @@ def unlock_encrypted_grub_root(
                         elapsed = round(time.monotonic() - started, 2)
                         (artifacts / "grub-unlock.txt").write_text(
                             f"prompt_detected_seconds={prompt_detected_at:.2f}\n"
+                            f"{res_line}"
                             f"attempts={attempts_used}\n"
                             f"kernel_console_reached=yes\n"
                             f"elapsed_seconds={elapsed:.2f}\n",

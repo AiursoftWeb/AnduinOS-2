@@ -834,8 +834,25 @@ def _validate_context_menu_keyboard(
     return plan_index, activated_index
 
 
-def _validate_store_search_events(output: str, app_name: str = "Inkscape") -> None:
+_GNOME_SOFTWARE_APP_TOKENS = ("gnome-software", "software", "软件")
+_APP_CENTER_APP_TOKENS = (
+    "anduinos-app-center",
+    "com.anduinos.appcenter",
+    "app center",
+    "app-center",
+    "应用中心",
+)
+
+
+def _validate_store_search_events(
+    output: str,
+    app_name: str = "Inkscape",
+    *,
+    query: str | None = None,
+    expected_store: str | None = None,
+) -> None:
     events = _all_event_objects(output)
+    expected_query = query if query is not None else app_name
     opened, _ = _one_event(
         events,
         context=f"{app_name} search",
@@ -853,7 +870,7 @@ def _validate_store_search_events(output: str, app_name: str = "Inkscape") -> No
         events,
         context=f"{app_name} search",
         event="start-search-result",
-        query=app_name,
+        query=expected_query,
         accessible_name=app_name,
         application="gnome-shell",
     )
@@ -863,7 +880,7 @@ def _validate_store_search_events(output: str, app_name: str = "Inkscape") -> No
         events,
         context=f"{app_name} search",
         event="search-entry-focus",
-        query=app_name,
+        query=expected_query,
         role="text",
         application="gnome-shell",
         focused=True,
@@ -898,11 +915,17 @@ def _validate_store_search_events(output: str, app_name: str = "Inkscape") -> No
     )
     application = store.get("application")
     names = store.get("detail_names")
+    if expected_store == "app-center":
+        allowed_tokens = _APP_CENTER_APP_TOKENS
+    elif expected_store == "gnome-software":
+        allowed_tokens = _GNOME_SOFTWARE_APP_TOKENS
+    else:
+        allowed_tokens = _GNOME_SOFTWARE_APP_TOKENS + _APP_CENTER_APP_TOKENS
     if (
         not isinstance(application, str)
         or not any(
             token in application.casefold()
-            for token in ("gnome-software", "software", "软件")
+            for token in allowed_tokens
         )
         or not isinstance(names, list)
         or not any(

@@ -49,6 +49,9 @@ _KERNEL_CONSOLE_MARKERS = (
     b"servicename=debug-shell.service",
 )
 _DEBUG_SHELL_READY_MARKER = b"servicename=debug-shell.service"
+_FIRMWARE_HANDOFF_MARKERS = (
+    b"BdsDxe: starting Boot",
+)
 _DOWNLOAD_CHUNK_BYTES = 24 * 1024
 _DOWNLOAD_FRAME_ATTEMPTS = 8
 _DOWNLOAD_FILE_ATTEMPTS = 3
@@ -76,6 +79,7 @@ class SerialConsole:
         self._fatal_tail = b""
         self._kernel_console_ready = False
         self._kernel_console_seen = False
+        self._firmware_handoff_seen = False
         self._debug_shell_ready = False
         self._log = None
 
@@ -214,6 +218,12 @@ class SerialConsole:
         """Report passively whether Linux/systemd markers have been received."""
 
         return self._kernel_console_ready or self._kernel_console_seen
+
+    @property
+    def has_firmware_handoff_marker(self) -> bool:
+        """Report passively whether UEFI firmware handed off to the boot loader."""
+
+        return self._firmware_handoff_seen
 
     def wait_for_kernel_console(self, timeout: float) -> None:
         """Expose the passive firmware/GRUB-to-Linux hand-off boundary."""
@@ -710,6 +720,10 @@ class SerialConsole:
             self._log.write(chunk)
         self._buffer.extend(chunk)
         sample = self._fatal_tail + chunk
+        if not self._firmware_handoff_seen and any(
+            item in sample for item in _FIRMWARE_HANDOFF_MARKERS
+        ):
+            self._firmware_handoff_seen = True
         if not self._kernel_console_seen and any(
             item in sample for item in _KERNEL_CONSOLE_MARKERS
         ):

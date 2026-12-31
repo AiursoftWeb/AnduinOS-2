@@ -343,6 +343,7 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
     def test_encrypted_storage_and_trim_contract_script_covers_full_stack(self):
         script = _encrypted_storage_and_trim_contract_script("btrfs", expect_non_rotational=True)
         for token in (
+            "import json",
             "expect_non_rotational = True",
             "disk_name.startswith('nvme')",
             "disk_rotational == '0'",
@@ -362,8 +363,13 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
             "lsinitrd', '-f', '/etc/crypttab'",
             "/etc/anduinos-luks/machine.key",
             "anduinos_unlock",
+            "set gfxmode=1920x1080,auto",
+            "sleep --interruptible 1",
+            "save_env",
+            "alpha48",
+            "argon2id",
             "unlock-grubenv",
-            "anduinos_unlock_gfx_pending=0",
+            "b'anduinos_unlock_gfx_pending' not in unlock_env_raw",
             "anduinos_unlock_in_text",
             "discard=async",
             "fstrim.timer",
@@ -374,6 +380,7 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
             "AllowHibernation=no",
         ):
             self.assertIn(token, script)
+        self.assertNotIn("anduinos_unlock_gfx_pending=0", script)
         ext4_script = _encrypted_storage_and_trim_contract_script("ext4", expect_non_rotational=False)
         self.assertIn("expect_non_rotational = False", ext4_script)
 
@@ -639,3 +646,131 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
             self.assertIsNone(
                 haswell_cpu_model_if_supported(Architecture.ARM64, "kvm", cpuinfo=intel)
             )
+
+    def test_graphical_unlock_enforces_1080p_cap_and_rejects_4k_frames(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            console = _FakeUnlockConsole()
+
+            def on_return(_count: int) -> None:
+                console.has_kernel_console_marker = True
+
+            # 1920x1080 graphical unlock prompt passes and records resolution.
+            qmp_1080p = _FakeUnlockQmp(
+                lambda dest: _write_ppm(
+                    dest, 1920, 1080, border_y=320, text_rows=(350, 380, 410, 460)
+                ),
+                on_return=on_return,
+            )
+            unlock_encrypted_grub_root(
+                qmp_1080p,
+                console,
+                "AnduinOS-Disk-123!",
+                prompt_timeout=10.0,
+                unlock_timeout=10.0,
+                artifacts=root,
+            )
+            evidence = (root / "grub-unlock.txt").read_text(encoding="utf-8")
+            self.assertIn("resolution=1920x1080", evidence)
+
+            # 2560x1440 (> 1080p cap) must fail closed.
+            console_hi = _FakeUnlockConsole()
+            qmp_hi = _FakeUnlockQmp(
+                lambda dest: _write_ppm(
+                    dest, 2560, 1440, border_y=420, text_rows=(460, 500, 540, 600)
+                ),
+            )
+            with self.assertRaisesRegex(ProtocolError, "1080p readability cap"):
+                wait_for_grub_graphical_unlock_prompt(
+                    qmp_hi,
+                    console_hi,
+                    prompt_timeout=5.0,
+                    artifacts=root,
+                )
+
+    def test_silent_esc_text_unlock_with_physical_de_keys_and_handoff_marker(self):
+        from business.desktop.encrypted_unlock import _DE_PHYSICAL_KEYS
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Verify passive firmware handoff marker handles split serial chunks.
+            serial = SerialConsole(root / "serial.sock", root / "serial.log")
+            self.assertFalse(serial.has_firmware_handoff_marker)
+            serial._record_chunk(b"BdsDxe: start")
+            self.assertFalse(serial.has_firmware_handoff_marker)
+            serial._record_chunk(b'ing Boot0004 "AnduinOS"\r\n')
+            self.assertTrue(serial.has_firmware_handoff_marker)
+
+            console = _FakeUnlockConsole()
+            console.has_firmware_handoff_marker = True
+            seen_esc = {"value": False}
+
+            def on_return(_count: int) -> None:
+                console.has_kernel_console_marker = True
+
+            def make_frame(dest: Path) -> None:
+                if seen_esc["value"]:
+                    _write_ppm(
+                        dest, 1024, 768, background=(0, 0, 0),
+                        border_y=None, text_rows=(30, 50, 70, 120),
+                        text_x_range=(20, 420),
+                    )
+                else:
+                    _write_ppm(dest, 1024, 768, background=(0, 0, 0))
+
+            class _EscUnlockQmp(_FakeUnlockQmp):
+                def send_key(self, key: str, hold_ms: int = 80) -> None:
+                    if key == "esc":
+                        seen_esc["value"] = True
+                    super().send_key(key, hold_ms=hold_ms)
+
+            qmp = _EscUnlockQmp(make_frame, on_return=on_return)
+            evidence = unlock_encrypted_grub_text_root(
+                qmp,
+                console,
+                "",
+                prompt_timeout=10.0,
+                unlock_timeout=10.0,
+                artifacts=root,
+                physical_keys=_DE_PHYSICAL_KEYS,
+                trigger_silent_esc=True,
+            )
+            self.assertEqual("silent-esc", evidence["triggered_by"])
+            self.assertGreaterEqual(int(evidence["esc_presses"]), 1)
+            self.assertTrue(evidence["physical_keymap_input"])
+            self.assertEqual([], qmp.typed)
+            self.assertEqual("esc", qmp.keys[0])
+            self.assertEqual([*_DE_PHYSICAL_KEYS, "ret"], qmp.keys[-len(_DE_PHYSICAL_KEYS) - 1:])
+
+    def test_track_f_encrypted_unlock_suite_scripts_cover_esp_zero_write_and_plan_c_migration(self):
+        import subprocess
+        from business.desktop import encrypted_unlock as mod
+
+        script = mod._render_exercise_helpers_and_migration_script("InitPass-123!", "Zebra-2026!#'")
+        for script_text in (mod._READ_UNLOCK_STATE_SCRIPT, script, mod._SET_TEXT_MODE_SCRIPT, mod._RESTORE_GRAPHICAL_MODE_SCRIPT):
+            checked = subprocess.run(
+                ("bash", "-n"),
+                input=script_text,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(0, checked.returncode, checked.stderr)
+        for token in (
+            "set gfxmode=1920x1080,auto",
+            "sleep --interruptible 1",
+            "b'save_env' not in grub_efi_bytes",
+            "'legacy_stub' not in initial_state",
+            "'out_of_band' not in initial_state",
+            "b'anduinos_unlock_gfx_pending' not in vendor.read_bytes()",
+            "de+nodeadkeys",
+            "de(nodeadkeys)",
+            "fr+oss",
+            "us+intl",
+            "encryption-migrate-keymap",
+            "unmappable-characters",
+            "legacy_keyboard_cleared",
+            "password_keymap",
+            "alpha48",
+        ):
+            self.assertIn(token, script)

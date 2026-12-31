@@ -832,14 +832,23 @@ class DesktopLifecycleOracleTests(FeatureOracleCase):
 
     def test_store_search_release_check_physically_drops_the_qemu_nic(self):
         runner = object.__new__(FeatureSuiteRunner)
+        runner.username = "anduinostest"
         runner._run_shell_driver = Mock()
         serial = Mock()
-        serial.run.return_value = SimpleNamespace(
-            stdout=(
-                "qmp-link=nic0-down\ninterface=enp1s0\n"
-                "carrier=0\noperstate=down\n"
-            )
-        )
+        serial.run.side_effect = [
+            SimpleNamespace(
+                stdout=(
+                    "qmp-link=nic0-down\ninterface=enp1s0\n"
+                    "carrier=0\noperstate=down\n"
+                )
+            ),
+            SimpleNamespace(
+                stdout=(
+                    "has-app-center=no\nhas-gnome-software=yes\n"
+                    "store-backend=gnome-software\n"
+                )
+            ),
+        ]
         qmp = Mock()
         vm = SimpleNamespace(qmp=qmp, serial=serial)
         base = SimpleNamespace(scenario=SimpleNamespace(id="bios-online-btrfs"))
@@ -847,10 +856,12 @@ class DesktopLifecycleOracleTests(FeatureOracleCase):
             artifacts = Path(directory)
             runner._exercise_store_search(vm, base, artifacts)
             evidence = (artifacts / "store-search-network-isolation.txt").read_text()
+            backend_ev = (artifacts / "store-search-backend.txt").read_text()
 
         qmp.set_link.assert_called_once_with("nic0", up=False)
         self.assertIn("carrier=0", evidence)
-        command = serial.run.call_args.args[0]
+        self.assertIn("store-backend=gnome-software", backend_ev)
+        command = serial.run.call_args_list[0].args[0]
         self.assertIn("/sys/class/net", command)
         syntax = subprocess.run(
             ("bash", "-n"),
@@ -862,6 +873,53 @@ class DesktopLifecycleOracleTests(FeatureOracleCase):
         )
         self.assertEqual(0, syntax.returncode, syntax.stderr)
         runner._run_shell_driver.assert_called_once()
+        self.assertEqual("Inkscape", runner._run_shell_driver.call_args.kwargs["expected"])
+
+    def test_store_search_uses_app_center_search_provider2_boxes_when_installed(self):
+        runner = object.__new__(FeatureSuiteRunner)
+        runner.username = "anduinostest"
+        runner._run_shell_driver = Mock()
+        serial = Mock()
+        serial.run.side_effect = [
+            SimpleNamespace(
+                stdout=(
+                    "qmp-link=nic0-down\ninterface=enp1s0\n"
+                    "carrier=0\noperstate=down\n"
+                )
+            ),
+            SimpleNamespace(
+                stdout=(
+                    "has-app-center=yes\nhas-gnome-software=no\n"
+                    "store-backend=app-center\n"
+                )
+            ),
+            SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    "dbus-ids=(['org.gnome.Boxes'],)\n"
+                    "dbus-metas=([{'id': <'org.gnome.Boxes'>, 'name': <'GNOME Boxes'>}],)\n"
+                    "app-center-dbus-search=passed\n"
+                ),
+            ),
+        ]
+        qmp = Mock()
+        vm = SimpleNamespace(qmp=qmp, serial=serial)
+        base = SimpleNamespace(scenario=SimpleNamespace(id="uefi-sb-online-btrfs"))
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            runner._exercise_store_search(vm, base, artifacts)
+            dbus_ev = (artifacts / "app-center-dbus-search.txt").read_text()
+
+        qmp.set_link.assert_called_once_with("nic0", up=False)
+        self.assertIn("app-center-dbus-search=passed", dbus_ev)
+        dbus_cmd = serial.run.call_args_list[2].args[0]
+        self.assertIn("com.anduinos.AppCenter.SearchProvider", dbus_cmd)
+        self.assertIn("org.gnome.Boxes", dbus_cmd)
+        runner._run_shell_driver.assert_called_once()
+        kwargs = runner._run_shell_driver.call_args.kwargs
+        self.assertEqual("GNOME Boxes", kwargs["expected"])
+        self.assertEqual("boxes", kwargs["query"])
+        self.assertEqual({"store-search-text": "boxes"}, kwargs["text_inputs"])
 
     def test_btrfs_privileged_state_helper_is_valid_and_checks_recovery_invariants(self):
         commands = []
