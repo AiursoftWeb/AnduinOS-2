@@ -206,6 +206,35 @@ class InputChecks:
             raise TestFailure("Could not establish system and user journal cursors")
         return {"system": system[-1], "user": user[-1]}
 
+    def _collect_geoclue_diagnostics(
+        self,
+        vm: QemuVm,
+        artifacts: Path,
+        *,
+        prefix: str,
+    ) -> dict[str, object] | None:
+        """Capture structured GeoClue D-Bus/systemd/thread diagnostics without altering verdicts."""
+        assert vm.serial is not None
+        try:
+            result = vm.serial.run(
+                render_geoclue_diagnostics_script(),
+                timeout=45,
+                check=False,
+            )
+            diagnostics = parse_geoclue_diagnostics(result.stdout)
+            diagnostics["collector_returncode"] = result.returncode
+            (artifacts / f"{prefix}-geoclue-diagnostics.json").write_text(
+                json.dumps(diagnostics, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            return diagnostics
+        except Exception as error:
+            (artifacts / f"{prefix}-geoclue-diagnostics-error.txt").write_text(
+                f"{type(error).__name__}: {error}\n",
+                encoding="utf-8",
+            )
+            return None
+
     def _assert_scoped_journal(
         self,
         vm: QemuVm,
@@ -214,6 +243,7 @@ class InputChecks:
         artifacts: Path,
         *,
         scope: str = "rime",
+        functional_passed: bool = False,
     ) -> None:
         assert vm.serial is not None
         system = vm.serial.run(
@@ -282,6 +312,55 @@ class InputChecks:
             artifacts / "journal-policy.json",
         )
         if not verdict.passed:
+            classification = classify_scoped_journal_blockers(verdict)
+            background_blockers = classification["background_service_timeout_blockers"]
+            geoclue_detected = bool(classification["geoclue_timeout_detected"])
+            services = list(classification["services"])
+            geoclue_diag_name: str | None = None
+            if geoclue_detected or background_blockers:
+                self._collect_geoclue_diagnostics(vm, artifacts, prefix=scope)
+                geoclue_diag_name = f"{scope}-geoclue-diagnostics.json"
+            attribution_payload = {
+                "scope": scope,
+                "functional_status": "passed" if functional_passed else "not-reported",
+                "journal_status": "failed",
+                "attribution": classification["category"],
+                "background_service_timeout": bool(background_blockers),
+                "geoclue_timeout_detected": geoclue_detected,
+                "services": services,
+                "blocker_count": len(verdict.blockers),
+                "background_timeout_blocker_count": len(background_blockers),
+                "other_blocker_count": len(classification["other_blockers"]),
+                "geoclue_diagnostics_artifact": geoclue_diag_name,
+            }
+            (artifacts / f"{scope}-failure-attribution.json").write_text(
+                json.dumps(attribution_payload, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            services_label = ", ".join(services) or "background service"
+            if classification["category"] == "background-service-startup-timeout":
+                if functional_passed:
+                    raise TestFailure(
+                        f"{scope} functional check passed, but unrelated background "
+                        f"service startup timed out ({services_label}); inspect "
+                        f"{scope}-failure-attribution.json and "
+                        f"{scope}-geoclue-diagnostics.json:\n"
+                        + render_verdict(verdict)
+                    )
+                raise TestFailure(
+                    f"{scope} encountered an unrelated background service startup "
+                    f"timeout ({services_label}); inspect "
+                    f"{scope}-failure-attribution.json and "
+                    f"{scope}-geoclue-diagnostics.json:\n"
+                    + render_verdict(verdict)
+                )
+            if classification["category"] == "mixed-journal-blockers":
+                raise TestFailure(
+                    f"{scope} produced action-scoped journal blockers alongside a "
+                    f"background service startup timeout ({services_label}); inspect "
+                    f"{scope}-failure-attribution.json:\n"
+                    + render_verdict(verdict)
+                )
             raise TestFailure(
                 f"{scope} produced action-scoped journal blockers:\n"
                 + render_verdict(verdict)

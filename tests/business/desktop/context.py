@@ -27,8 +27,11 @@ from framework.grub import render_installed_grub_restoration
 from framework.guest_driver import GuestUiDriver
 from assertions.journal import (
     JournalPolicy,
+    classify_scoped_journal_blockers,
+    parse_geoclue_diagnostics,
     parse_journal_jsonl,
     parse_package_versions,
+    render_geoclue_diagnostics_script,
     render_guest_collection_script,
     render_verdict,
 )

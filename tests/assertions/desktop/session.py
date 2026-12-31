@@ -878,6 +878,199 @@ def _validate_unlock_theme(snapshot: object, *, locked: bool, theme: str, pid: i
         raise TestFailure("Unlock/desktop theme ownership did not transfer correctly")
 
 
+_UNLOCK_PAM_FAILURE_RE = re.compile(
+    r"(?:"
+    r"pam_unix\([^)]*:auth\):\s*authentication failure"
+    r"|gdm-password\]:.*authentication failure"
+    r"|pam_authenticate\b.*\bfailed\b"
+    r"|PAM:\s*Authentication failure"
+    r"|Failed password for"
+    r"|maximum number of authentication retries"
+    r"|authentication failure;"
+    r")",
+    re.IGNORECASE,
+)
+_UNLOCK_AUTH_ERROR_TEXT_RE = re.compile(
+    r"(?:"
+    r"password authentication"
+    r"|didn['’]t work"
+    r"|authentication failed"
+    r"|incorrect password"
+    r"|try again"
+    r"|密码验证失败"
+    r"|验证失败"
+    r"|认证失败"
+    r"|密码错误"
+    r")",
+    re.IGNORECASE,
+)
+_FORBIDDEN_UNLOCK_DIAGNOSTIC_KEYS = frozenset(
+    {"password", "secret", "passwordtext", "entrytext", "plaintext"}
+)
+
+
+def _unlock_password_entry_ready(snapshot: object) -> bool:
+    """Return True only when the lockscreen password entry is mapped, focused, and editable."""
+    if not isinstance(snapshot, dict):
+        return False
+    if (
+        snapshot.get("locked") is not True
+        or snapshot.get("greeter") is not False
+        or snapshot.get("dialogVisible") is not True
+        or snapshot.get("authPromptVisible") is not True
+        or snapshot.get("passwordFocused") is not True
+        or snapshot.get("passwordEntryMapped") is not True
+        or snapshot.get("passwordEntryReactive") is not True
+        or snapshot.get("passwordEntryEditable") is not True
+        or snapshot.get("verificationStatus") == 5
+    ):
+        return False
+    if "passwordEntryReady" in snapshot and snapshot.get("passwordEntryReady") is not True:
+        return False
+    return True
+
+
+def _unlock_auth_error_message(snapshot: object) -> tuple[str | None, bool]:
+    """Return (message, is_error) from the read-only Shell observer snapshot."""
+    if not isinstance(snapshot, dict):
+        return None, False
+    raw_message = snapshot.get("authMessage")
+    if not isinstance(raw_message, str) or not raw_message.strip():
+        return None, False
+    message = raw_message.strip()
+    style = snapshot.get("authMessageStyle")
+    style_is_error = (
+        snapshot.get("authMessageIsError") is True
+        or (
+            isinstance(style, str)
+            and any(token in style.casefold() for token in ("warning", "error"))
+        )
+    )
+    text_is_error = bool(_UNLOCK_AUTH_ERROR_TEXT_RE.search(message))
+    return message, bool(style_is_error or text_is_error)
+
+
+def _unlock_pam_failure_lines(journal_text: str) -> list[str]:
+    """Extract deduplicated PAM authentication failure lines from scoped journal text."""
+    seen: set[str] = set()
+    matches: list[str] = []
+    for raw_line in journal_text.splitlines():
+        line = raw_line.strip()
+        if not line or line in seen:
+            continue
+        if _UNLOCK_PAM_FAILURE_RE.search(line):
+            seen.add(line)
+            matches.append(line)
+    return matches
+
+
+def _sanitize_unlock_diagnostics(payload: object, *, secret: str = "") -> object:
+    """Recursively strip forbidden secret keys and redact any accidental password occurrences."""
+    if isinstance(payload, dict):
+        sanitized: dict[str, object] = {}
+        for key, value in payload.items():
+            key_text = str(key)
+            if key_text.casefold() in _FORBIDDEN_UNLOCK_DIAGNOSTIC_KEYS:
+                continue
+            sanitized[key_text] = _sanitize_unlock_diagnostics(value, secret=secret)
+        return sanitized
+    if isinstance(payload, list):
+        return [_sanitize_unlock_diagnostics(item, secret=secret) for item in payload]
+    if isinstance(payload, tuple):
+        return [_sanitize_unlock_diagnostics(item, secret=secret) for item in payload]
+    if isinstance(payload, str):
+        if secret:
+            return payload.replace(secret, "[REDACTED]")
+        return payload
+    return payload
+
+
+def _classify_unlock_outcome(
+    *,
+    variant: str,
+    round_index: int,
+    expected_theme: str,
+    pid: int,
+    expected_password_length: int,
+    observed_password_length: int | None,
+    input_delivered: bool,
+    snapshot: object,
+    pam_failure_lines: tuple[str, ...] | list[str] = (),
+    auth_message: str | None = None,
+    auth_message_is_error: bool = False,
+) -> tuple[str, str]:
+    """Classify lockscreen unlock results without conflating PAM rejection with theme failure."""
+    label = f"{variant} round {round_index}"
+    if not input_delivered:
+        return (
+            "password-input-not-delivered",
+            f"Lockscreen password input was not delivered for {label} "
+            f"(expected length {expected_password_length}, observed length "
+            f"{observed_password_length})",
+        )
+    locked = snapshot.get("locked") if isinstance(snapshot, dict) else None
+    if locked is not False:
+        snap_message, snap_is_error = _unlock_auth_error_message(snapshot)
+        effective_message = auth_message if auth_message else snap_message
+        effective_is_error = bool(auth_message_is_error or snap_is_error)
+        if pam_failure_lines or (effective_message and effective_is_error):
+            return (
+                "authentication-failed",
+                f"Lockscreen authentication failed for {label}: credentials were "
+                f"rejected by PAM (pam_failures={len(pam_failure_lines)}, "
+                f"auth_message={effective_message!r})",
+            )
+        verification_status = (
+            snapshot.get("verificationStatus") if isinstance(snapshot, dict) else None
+        )
+        return (
+            "unlock-timeout-session-locked",
+            f"Lockscreen session remained locked after credential submission for {label} "
+            f"(locked={locked!r}, verificationStatus={verification_status!r})",
+        )
+    try:
+        _validate_unlock_theme(snapshot, locked=False, theme=expected_theme, pid=pid)
+    except TestFailure as error:
+        return (
+            "theme-not-restored-after-unlock",
+            f"Lockscreen unlocked for {label}, but desktop theme was not restored: {error}",
+        )
+    return ("passed", f"Lockscreen unlocked and restored {expected_theme} for {label}")
+
+
+def _validate_unlock_outcome(
+    *,
+    variant: str,
+    round_index: int,
+    expected_theme: str,
+    pid: int,
+    expected_password_length: int,
+    observed_password_length: int | None,
+    input_delivered: bool,
+    snapshot: object,
+    pam_failure_lines: tuple[str, ...] | list[str] = (),
+    auth_message: str | None = None,
+    auth_message_is_error: bool = False,
+) -> tuple[str, str]:
+    """Raise a specifically attributed TestFailure unless both unlock and theme restoration passed."""
+    category, detail = _classify_unlock_outcome(
+        variant=variant,
+        round_index=round_index,
+        expected_theme=expected_theme,
+        pid=pid,
+        expected_password_length=expected_password_length,
+        observed_password_length=observed_password_length,
+        input_delivered=input_delivered,
+        snapshot=snapshot,
+        pam_failure_lines=pam_failure_lines,
+        auth_message=auth_message,
+        auth_message_is_error=auth_message_is_error,
+    )
+    if category != "passed":
+        raise TestFailure(f"[{category}] {detail}")
+    return category, detail
+
+
 _FIRST_PARTY_GUI_APP_SPECS: tuple[tuple[str, str, bool], ...] = (
     ("control-panel", "anduinos-control-panel", True),
     ("control-panel-startup-boot", "anduinos-control-panel --topic system.startup-boot", True),

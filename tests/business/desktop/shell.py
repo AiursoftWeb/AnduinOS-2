@@ -758,20 +758,92 @@ class ShellChecks:
         )
         _retrieve_tree(vm.serial, remote, artifacts / "guest-shell-evidence")
         if result.returncode != 0:
+            if mode in _SOFTWARE_SEARCH_DRIVER_MODES:
+                self._collect_geoclue_diagnostics(vm, artifacts, prefix=mode)
+                (artifacts / f"{mode}-failure-attribution.json").write_text(
+                    json.dumps(
+                        {
+                            "scope": mode,
+                            "functional_status": "failed",
+                            "journal_status": "not-evaluated",
+                            "attribution": "search-functional-failure",
+                            "detail": f"GNOME Shell probe {mode!r} exited {result.returncode}",
+                            "geoclue_diagnostics_artifact": f"{mode}-geoclue-diagnostics.json",
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
             raise TestFailure(
                 f"GNOME Shell probe {mode!r} failed:\n" + result.stdout[-8000:]
             )
-        validated = validator(result.stdout)
-        frame = vm.screenshot(mode)
-        if screenshot_validator is not None:
-            screenshot_validator(frame, validated)
+        try:
+            validated = validator(result.stdout)
+            frame = vm.screenshot(mode)
+            if screenshot_validator is not None:
+                screenshot_validator(frame, validated)
+        except TestFailure as error:
+            if mode in _SOFTWARE_SEARCH_DRIVER_MODES:
+                self._collect_geoclue_diagnostics(vm, artifacts, prefix=mode)
+                (artifacts / f"{mode}-failure-attribution.json").write_text(
+                    json.dumps(
+                        {
+                            "scope": mode,
+                            "functional_status": "failed",
+                            "journal_status": "not-evaluated",
+                            "attribution": "search-functional-failure",
+                            "detail": str(error),
+                            "geoclue_diagnostics_artifact": f"{mode}-geoclue-diagnostics.json",
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+            raise
         self._assert_scoped_journal(
             vm,
             base,
             cursors,
             artifacts,
             scope=mode,
+            functional_passed=True,
         )
+        if mode in _SOFTWARE_SEARCH_DRIVER_MODES:
+            geoclue_diag = self._collect_geoclue_diagnostics(
+                vm, artifacts, prefix=mode
+            )
+            unit_info = (
+                geoclue_diag.get("unit")
+                if isinstance(geoclue_diag, dict)
+                and isinstance(geoclue_diag.get("unit"), dict)
+                else {}
+            )
+            (artifacts / f"{mode}-failure-attribution.json").write_text(
+                json.dumps(
+                    {
+                        "scope": mode,
+                        "functional_status": "passed",
+                        "journal_status": "passed",
+                        "attribution": "passed",
+                        "geoclue_active_state": unit_info.get("ActiveState"),
+                        "geoclue_sub_state": unit_info.get("SubState"),
+                        "geoclue_startup_duration_ms": (
+                            geoclue_diag.get("startup_duration_ms")
+                            if isinstance(geoclue_diag, dict)
+                            else None
+                        ),
+                        "geoclue_diagnostics_artifact": f"{mode}-geoclue-diagnostics.json",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
         if mode in _LOCAL_SEARCH_DRIVER_MODES:
             self._assert_local_search_provider_remained_isolated(
                 vm,

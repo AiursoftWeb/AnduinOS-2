@@ -506,3 +506,131 @@ class DesktopShellOracleTests(FeatureOracleCase):
                 repeat_passing.replace('"restored": true', '"restored": false'),
                 "repeat",
             )
+
+    def test_scoped_journal_separates_background_geoclue_timeout_from_passed_search(self):
+        from assertions.journal import JournalPolicy
+
+        policy_path = ROOT / "assertions/journal-policy.json"
+        runner = object.__new__(FeatureSuiteRunner)
+        runner.username = "anduinostest"
+        runner.framework_root = ROOT
+        runner.journal_policy = JournalPolicy.load(policy_path)
+
+        geoclue_line = json.dumps(
+            {
+                "cursor": "gc-search-1",
+                "timestamp": "1786780000000000",
+                "priority": 3,
+                "message": "Failed to start geoclue.service - Location Lookup Service.",
+                "identifiers": ["systemd"],
+            }
+        )
+        geoclue_diag = json.dumps(
+            {
+                "schema_version": 1,
+                "unit": {"ActiveState": "failed", "SubState": "failed", "Result": "timeout"},
+                "startup_duration_ms": None,
+                "packages": {"geoclue-2.0": "2.7.2-2ubuntu3", "libglib2.0-0t64": "2.90.0-1"},
+            }
+        )
+        serial = Mock()
+        serial.run.side_effect = [
+            CommandResult(geoclue_line + "\n", 0),
+            CommandResult("", 0),
+            CommandResult("gnome-shell\t51.0-1\n", 0),
+            CommandResult(geoclue_diag, 0),
+        ]
+        vm = SimpleNamespace(serial=serial)
+        base = SimpleNamespace(
+            scenario=SimpleNamespace(automatic_login=True, desktop_contracts=True, rime=True)
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            with self.assertRaisesRegex(
+                TestFailure,
+                r"shell-store-search functional check passed, but unrelated background service startup timed out \(geoclue\.service\)",
+            ):
+                runner._assert_scoped_journal(
+                    vm,
+                    base,
+                    {"system": "s1", "user": "u1"},
+                    artifacts,
+                    scope="shell-store-search",
+                    functional_passed=True,
+                )
+            attribution = json.loads(
+                (artifacts / "shell-store-search-failure-attribution.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual("passed", attribution["functional_status"])
+            self.assertEqual("failed", attribution["journal_status"])
+            self.assertEqual("background-service-startup-timeout", attribution["attribution"])
+            self.assertTrue(attribution["geoclue_timeout_detected"])
+            self.assertEqual(["geoclue.service"], attribution["services"])
+            diag = json.loads(
+                (artifacts / "shell-store-search-geoclue-diagnostics.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual("timeout", diag["unit"]["Result"])
+
+    def test_shell_driver_attributes_search_functional_failure_and_records_pass_timing(self):
+        runner = object.__new__(FeatureSuiteRunner)
+        runner.username = "anduinostest"
+        runner._prepare_shell_fixture = Mock(return_value="/run/fixture")
+        runner._stabilize_sharing_service = Mock()
+        runner._stabilize_shell_search_provider = Mock()
+        runner._journal_cursors = Mock(return_value={"system": "s", "user": "u"})
+        runner._assert_scoped_journal = Mock()
+        runner._collect_geoclue_diagnostics = Mock(
+            return_value={
+                "unit": {"ActiveState": "active", "SubState": "running"},
+                "startup_duration_ms": 49.2,
+            }
+        )
+        vm = SimpleNamespace(serial=Mock(), screenshot=Mock(return_value=Path("/tmp/shot.png")))
+        base = SimpleNamespace(scenario=SimpleNamespace(id="base"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            with patch(
+                "business.desktop.shell._run_with_qmp_key_requests",
+                return_value=CommandResult("search failed\n", 1),
+            ), patch("business.desktop.shell._retrieve_tree"):
+                with self.assertRaisesRegex(TestFailure, "GNOME Shell probe 'shell-store-search' failed"):
+                    runner._run_shell_driver(
+                        vm,
+                        base,
+                        artifacts,
+                        mode="shell-store-search",
+                        validator=Mock(),
+                        expected="Inkscape",
+                    )
+            failed_attr = json.loads(
+                (artifacts / "shell-store-search-failure-attribution.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual("search-functional-failure", failed_attr["attribution"])
+            self.assertEqual("failed", failed_attr["functional_status"])
+            self.assertEqual("not-evaluated", failed_attr["journal_status"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = Path(directory)
+            runner._assert_scoped_journal.reset_mock()
+            with patch(
+                "business.desktop.shell._run_with_qmp_key_requests",
+                return_value=CommandResult("ok\n", 0),
+            ), patch("business.desktop.shell._retrieve_tree"):
+                validated = runner._run_shell_driver(
+                    vm,
+                    base,
+                    artifacts,
+                    mode="shell-store-search",
+                    validator=Mock(return_value={"app": "Inkscape"}),
+                    expected="Inkscape",
+                )
+            self.assertEqual({"app": "Inkscape"}, validated)
+            passed_attr = json.loads(
+                (artifacts / "shell-store-search-failure-attribution.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual("passed", passed_attr["attribution"])
+            self.assertEqual(49.2, passed_attr["geoclue_startup_duration_ms"])
+            self.assertTrue(
+                runner._assert_scoped_journal.call_args_list[-1].kwargs["functional_passed"]
+            )

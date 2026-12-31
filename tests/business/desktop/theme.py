@@ -4,35 +4,492 @@ from .context import *  # noqa: F403
 
 
 class ThemeChecks:
+    def _unlock_pam_cursor(self, vm: QemuVm) -> str | None:
+        assert vm.serial is not None
+        result = vm.serial.run(
+            "journalctl -b -n 0 --show-cursor --no-pager | sed -n 's/^-- cursor: //p'",
+            timeout=30,
+            check=False,
+        )
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        return lines[-1] if result.returncode == 0 and lines else None
+
+    def _query_unlock_pam_journal(
+        self,
+        vm: QemuVm,
+        *,
+        pam_cursor: str | None,
+    ) -> str:
+        assert vm.serial is not None
+        cursor_arg = (
+            f" --after-cursor={shlex.quote(pam_cursor)}"
+            if pam_cursor
+            else ""
+        )
+        result = vm.serial.run(
+            f"journalctl -b{cursor_arg} --no-pager -o short-monotonic | "
+            "grep -Ei 'gdm-password|pam_unix|gkr-pam|pam_authenticate|authentication failure' "
+            "| tail -n 60 || true",
+            timeout=30,
+            check=False,
+        )
+        return result.stdout.strip()
+
+    def _collect_unlock_diagnostics(
+        self,
+        vm: QemuVm,
+        *,
+        pam_cursor: str | None,
+        secret: str,
+    ) -> dict[str, object]:
+        """Collect password-free session, screensaver, and scoped PAM diagnostics."""
+        assert vm.serial is not None
+        user = shlex.quote(self.username)
+        session_result = vm.serial.run(
+            "set -u\n"
+            f"for sid in $(loginctl show-user {user} -p Sessions --value 2>/dev/null || true); do\n"
+            "  printf 'Session=%s\\n' \"$sid\"\n"
+            "  loginctl show-session \"$sid\" -p Name -p Class -p Type -p Active "
+            "-p LockedHint -p State --no-pager 2>/dev/null || true\n"
+            "  printf '\\n'\n"
+            "done",
+            timeout=30,
+            check=False,
+        )
+        screensaver_result = vm.serial.run(
+            _desktop_command(
+                self.username,
+                (
+                    "bash",
+                    "-c",
+                    "gdbus call --session --dest org.gnome.ScreenSaver "
+                    "--object-path /org/gnome/ScreenSaver "
+                    "--method org.gnome.ScreenSaver.GetActive 2>&1 || true",
+                ),
+            ),
+            timeout=30,
+            check=False,
+        )
+        pam_text = self._query_unlock_pam_journal(vm, pam_cursor=pam_cursor)
+        pam_lines = [line.strip() for line in pam_text.splitlines() if line.strip()]
+        pam_failures = _unlock_pam_failure_lines(pam_text)
+        raw_diag: dict[str, object] = {
+            "loginctl_sessions": session_result.stdout.strip(),
+            "screensaver_active": screensaver_result.stdout.strip(),
+            "pam_cursor": pam_cursor,
+            "pam_journal_lines": pam_lines,
+            "pam_failure_lines": pam_failures,
+        }
+        return _sanitize_unlock_diagnostics(raw_diag, secret=secret)
+
+    def _write_unlock_diagnostics(
+        self,
+        path: Path,
+        payload: dict[str, object],
+        *,
+        secret: str,
+    ) -> dict[str, object]:
+        sanitized = _sanitize_unlock_diagnostics(payload, secret=secret)
+        rendered = json.dumps(sanitized, ensure_ascii=False, indent=2) + "\n"
+        if secret and secret in rendered:
+            raise TestFailure("Lockscreen diagnostics unexpectedly contained a secret")
+        path.write_text(rendered, encoding="utf-8")
+        return sanitized
+
+    def _perform_lock_screen_unlock(
+        self,
+        vm: QemuVm,
+        *,
+        artifacts: Path,
+        read_snapshot: Callable[[], dict[str, object] | None],
+        observe: Callable[..., dict[str, object]],
+        matches: Callable[[dict[str, object], bool, str, int], bool],
+        variant: str,
+        round_index: int,
+        selected: str,
+        pid: int,
+        password: str,
+        label_prefix: str = "unlock-theme",
+        entry_ready_timeout: float = 20.0,
+        input_delivery_timeout: float = 8.0,
+        auth_timeout: float = 25.0,
+        theme_restore_timeout: float = 20.0,
+    ) -> dict[str, object]:
+        """Deliver credentials to a verified ready lockscreen entry and decouple PAM vs theme failures."""
+        assert vm.serial is not None and vm.qmp is not None
+        console, qmp = vm.serial, vm.qmp
+        round_label = f"{variant} round {round_index}"
+        diag_path = artifacts / f"{label_prefix}-{variant}-r{round_index}-diagnostics.json"
+
+        def wait_ready_stable(timeout: float) -> dict[str, object] | None:
+            deadline = time.monotonic() + timeout
+            consecutive = 0
+            last_state: dict[str, object] | None = None
+            while time.monotonic() < deadline:
+                state = read_snapshot()
+                if isinstance(state, dict):
+                    last_state = state
+                    if _unlock_password_entry_ready(state):
+                        consecutive += 1
+                        if consecutive >= 2:
+                            return state
+                    else:
+                        consecutive = 0
+                with console.capture_output():
+                    time.sleep(0.2)
+            return None if last_state is None else (last_state if consecutive >= 2 else None)
+
+        # Open AuthPrompt cleanly without sending blind keys once the prompt is already visible.
+        ready_state: dict[str, object] | None = None
+        prompt_attempts = 0
+        for attempt in range(1, 4):
+            prompt_attempts = attempt
+            current = read_snapshot()
+            if isinstance(current, dict) and _unlock_password_entry_ready(current):
+                ready_state = wait_ready_stable(4.0)
+                if ready_state is not None:
+                    break
+            prompt_visible = isinstance(current, dict) and current.get("authPromptVisible") is True
+            if not prompt_visible:
+                if attempt > 1:
+                    qmp.send_key("esc")
+                    with console.capture_output():
+                        time.sleep(0.4)
+                qmp.send_key("ret")
+            ready_state = wait_ready_stable(entry_ready_timeout / 2.0)
+            if ready_state is not None:
+                break
+
+        if ready_state is None:
+            latest = read_snapshot()
+            guest_diag = self._collect_unlock_diagnostics(vm, pam_cursor=None, secret=password)
+            self._write_unlock_diagnostics(
+                diag_path,
+                {
+                    "variant": variant,
+                    "round": round_index,
+                    "expected_theme": selected,
+                    "outcome": "password-entry-not-ready",
+                    "prompt_attempts": prompt_attempts,
+                    "expected_password_length": len(password),
+                    "observed_password_length": (
+                        latest.get("passwordLength") if isinstance(latest, dict) else None
+                    ),
+                    "final_snapshot": latest,
+                    "guest": guest_diag,
+                },
+                secret=password,
+            )
+            raise TestFailure(
+                f"[password-entry-not-ready] Lockscreen password entry never became "
+                f"mapped, reactive, editable, and focused for {round_label}: {latest}"
+            )
+
+        # Ensure an empty entry before typing.
+        if ready_state.get("passwordLength") not in (0, None):
+            qmp.send_key("ctrl-a")
+            qmp.send_key("backspace")
+            observe(
+                lambda state: _unlock_password_entry_ready(state)
+                and state.get("passwordLength") == 0,
+                f"{round_label} empty password input",
+                timeout=8,
+            )
+
+        vm.screenshot(f"{label_prefix}-{variant}-r{round_index}-locked")
+
+        pam_cursor = self._unlock_pam_cursor(vm)
+        expected_length = len(password)
+        observed_length: int | None = None
+        input_delivered = False
+        delivery_attempts = 0
+        latest_after_type: dict[str, object] | None = ready_state
+
+        for attempt in range(1, 3):
+            delivery_attempts = attempt
+            if attempt > 1:
+                qmp.send_key("ctrl-a")
+                qmp.send_key("backspace")
+                observe(
+                    lambda state: _unlock_password_entry_ready(state)
+                    and state.get("passwordLength") == 0,
+                    f"{round_label} cleared password input retry {attempt}",
+                    timeout=8,
+                )
+            # Physical input goes only to the verified ready password entry;
+            # the observer reads only its character count, never its text.
+            qmp.type_text(password, interval=0.10)
+            deadline = time.monotonic() + input_delivery_timeout
+            while time.monotonic() < deadline:
+                state = read_snapshot()
+                if isinstance(state, dict):
+                    latest_after_type = state
+                    length = state.get("passwordLength")
+                    if isinstance(length, int) and not isinstance(length, bool):
+                        observed_length = length
+                    if (
+                        state.get("locked") is True
+                        and observed_length == expected_length
+                    ):
+                        input_delivered = True
+                        break
+                with console.capture_output():
+                    time.sleep(0.15)
+            if input_delivered:
+                break
+
+        if not input_delivered:
+            guest_diag = self._collect_unlock_diagnostics(
+                vm, pam_cursor=pam_cursor, secret=password
+            )
+            self._write_unlock_diagnostics(
+                diag_path,
+                {
+                    "variant": variant,
+                    "round": round_index,
+                    "expected_theme": selected,
+                    "outcome": "password-input-not-delivered",
+                    "prompt_attempts": prompt_attempts,
+                    "delivery_attempts": delivery_attempts,
+                    "expected_password_length": expected_length,
+                    "observed_password_length": observed_length,
+                    "input_delivered": False,
+                    "final_snapshot": latest_after_type,
+                    "guest": guest_diag,
+                },
+                secret=password,
+            )
+            _validate_unlock_outcome(
+                variant=variant,
+                round_index=round_index,
+                expected_theme=selected,
+                pid=pid,
+                expected_password_length=expected_length,
+                observed_password_length=observed_length,
+                input_delivered=False,
+                snapshot=latest_after_type,
+                pam_failure_lines=guest_diag.get("pam_failure_lines", []),
+            )
+
+        pre_submit_auth_message, _ = _unlock_auth_error_message(latest_after_type)
+        qmp.send_key("ret")
+
+        # Phase A: observe authentication outcome separately from desktop theme restoration.
+        auth_deadline = time.monotonic() + auth_timeout
+        saw_verifying = False
+        saw_message_cleared = pre_submit_auth_message is None
+        auth_snapshot: dict[str, object] | None = latest_after_type
+        observed_auth_message: str | None = None
+        observed_auth_error = False
+        observed_pam_failures: list[str] = []
+        last_pam_poll = 0.0
+
+        while time.monotonic() < auth_deadline:
+            state = read_snapshot()
+            if isinstance(state, dict):
+                auth_snapshot = state
+                if state.get("locked") is False:
+                    break
+                if state.get("verificationStatus") == 5:
+                    saw_verifying = True
+                message, is_error = _unlock_auth_error_message(state)
+                if not message:
+                    saw_message_cleared = True
+                prompt_reset_after_submit = (
+                    saw_verifying
+                    and state.get("verificationStatus") == 1
+                    and state.get("passwordLength") == 0
+                )
+                fresh_auth_message = bool(
+                    message
+                    and (
+                        saw_message_cleared
+                        or message != pre_submit_auth_message
+                        or prompt_reset_after_submit
+                    )
+                )
+                if fresh_auth_message:
+                    observed_auth_message = message
+                    observed_auth_error = observed_auth_error or is_error
+                password_cleared = (
+                    expected_length > 0
+                    and state.get("passwordLength") == 0
+                    and state.get("locked") is True
+                )
+                now = time.monotonic()
+                if (observed_auth_error or prompt_reset_after_submit or password_cleared) and (
+                    now - last_pam_poll >= 0.4
+                ):
+                    last_pam_poll = now
+                    pam_text = self._query_unlock_pam_journal(vm, pam_cursor=pam_cursor)
+                    observed_pam_failures = _unlock_pam_failure_lines(pam_text)
+                    if observed_pam_failures or (
+                        observed_auth_error
+                        and (saw_verifying or saw_message_cleared)
+                    ):
+                        break
+            with console.capture_output():
+                time.sleep(0.2)
+
+        if not isinstance(auth_snapshot, dict) or auth_snapshot.get("locked") is not False:
+            guest_diag = self._collect_unlock_diagnostics(
+                vm, pam_cursor=pam_cursor, secret=password
+            )
+            pam_failures = list(guest_diag.get("pam_failure_lines", [])) or observed_pam_failures
+            category, detail = _classify_unlock_outcome(
+                variant=variant,
+                round_index=round_index,
+                expected_theme=selected,
+                pid=pid,
+                expected_password_length=expected_length,
+                observed_password_length=observed_length,
+                input_delivered=True,
+                snapshot=auth_snapshot,
+                pam_failure_lines=pam_failures,
+                auth_message=observed_auth_message,
+                auth_message_is_error=observed_auth_error,
+            )
+            self._write_unlock_diagnostics(
+                diag_path,
+                {
+                    "variant": variant,
+                    "round": round_index,
+                    "expected_theme": selected,
+                    "outcome": category,
+                    "detail": detail,
+                    "prompt_attempts": prompt_attempts,
+                    "delivery_attempts": delivery_attempts,
+                    "expected_password_length": expected_length,
+                    "observed_password_length": observed_length,
+                    "input_delivered": True,
+                    "saw_verifying": saw_verifying,
+                    "auth_message": observed_auth_message,
+                    "auth_message_is_error": observed_auth_error,
+                    "final_snapshot": auth_snapshot,
+                    "guest": guest_diag,
+                },
+                secret=password,
+            )
+            _validate_unlock_outcome(
+                variant=variant,
+                round_index=round_index,
+                expected_theme=selected,
+                pid=pid,
+                expected_password_length=expected_length,
+                observed_password_length=observed_length,
+                input_delivered=True,
+                snapshot=auth_snapshot,
+                pam_failure_lines=pam_failures,
+                auth_message=observed_auth_message,
+                auth_message_is_error=observed_auth_error,
+            )
+
+        # Phase B: session is unlocked; verify desktop Fluent theme restoration.
+        restore_deadline = time.monotonic() + theme_restore_timeout
+        restored_snapshot: dict[str, object] | None = auth_snapshot
+        theme_restored = False
+        while time.monotonic() < restore_deadline:
+            state = read_snapshot()
+            if isinstance(state, dict):
+                restored_snapshot = state
+                if matches(state, False, selected, pid):
+                    theme_restored = True
+                    break
+            with console.capture_output():
+                time.sleep(0.2)
+
+        guest_diag = self._collect_unlock_diagnostics(
+            vm, pam_cursor=pam_cursor, secret=password
+        )
+        category, detail = _classify_unlock_outcome(
+            variant=variant,
+            round_index=round_index,
+            expected_theme=selected,
+            pid=pid,
+            expected_password_length=expected_length,
+            observed_password_length=observed_length,
+            input_delivered=True,
+            snapshot=restored_snapshot,
+            pam_failure_lines=guest_diag.get("pam_failure_lines", []),
+            auth_message=observed_auth_message,
+            auth_message_is_error=observed_auth_error,
+        )
+        saved_diag = self._write_unlock_diagnostics(
+            diag_path,
+            {
+                "variant": variant,
+                "round": round_index,
+                "expected_theme": selected,
+                "outcome": category,
+                "detail": detail,
+                "prompt_attempts": prompt_attempts,
+                "delivery_attempts": delivery_attempts,
+                "expected_password_length": expected_length,
+                "observed_password_length": observed_length,
+                "input_delivered": True,
+                "saw_verifying": saw_verifying,
+                "theme_restored": theme_restored,
+                "final_snapshot": restored_snapshot,
+                "guest": guest_diag,
+            },
+            secret=password,
+        )
+        _validate_unlock_outcome(
+            variant=variant,
+            round_index=round_index,
+            expected_theme=selected,
+            pid=pid,
+            expected_password_length=expected_length,
+            observed_password_length=observed_length,
+            input_delivered=True,
+            snapshot=restored_snapshot,
+            pam_failure_lines=guest_diag.get("pam_failure_lines", []),
+            auth_message=observed_auth_message,
+            auth_message_is_error=observed_auth_error,
+        )
+        vm.screenshot(f"{label_prefix}-{variant}-r{round_index}-restored")
+        return saved_diag
+
     def _exercise_unlock_theme(
         self, vm: QemuVm, base: PromotedBase, artifacts: Path,
     ) -> None:
-        """Observe default enablement and real Fluent ownership across locking."""
+        """Observe default enablement and real Fluent ownership across repeated locking."""
         assert vm.serial is not None and vm.qmp is not None
-        console, qmp = vm.serial, vm.qmp
+        console = vm.serial
         remote = "/tmp/anduinos-unlock-theme"
         report_path, stop_path = remote + ".json", remote + ".stop"
+        round_summaries: list[dict[str, object]] = []
 
         def desktop(command):
             return console.run(_desktop_command(self.username, ("bash", "-c", command)))
+
+        def read_snapshot() -> dict[str, object] | None:
+            result = console.run(f"cat {report_path}", check=False)
+            try:
+                report = json.loads(result.stdout.strip())
+            except (TypeError, ValueError):
+                return None
+            if not isinstance(report, dict):
+                return None
+            sanitized_report = _sanitize_unlock_diagnostics(report, secret=self.password)
+            (artifacts / "unlock-theme.json").write_text(
+                json.dumps(sanitized_report, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            if report.get("error"):
+                raise TestFailure(f"Unlock theme observer failed: {report['error']}")
+            current = report.get("current")
+            return current if isinstance(current, dict) else None
 
         def observe(predicate, label, timeout=30):
             deadline = time.monotonic() + timeout
             last = None
             while time.monotonic() < deadline:
-                result = console.run(f"cat {report_path}", check=False)
-                try:
-                    report = json.loads(result.stdout.strip())
-                except (TypeError, ValueError):
-                    report = None
-                if isinstance(report, dict):
-                    (artifacts / "unlock-theme.json").write_text(
-                        json.dumps(report, indent=2) + "\n", encoding="utf-8")
-                    if report.get("error"):
-                        raise TestFailure(f"Unlock theme observer failed: {report['error']}")
-                    last = report.get("current")
-                    if isinstance(last, dict) and predicate(last):
-                        return last
+                state = read_snapshot()
+                if isinstance(state, dict):
+                    last = state
+                    if predicate(state):
+                        return state
                 with console.capture_output():
                     time.sleep(0.2)
             raise TestFailure(f"Unlock theme did not reach {label}: {last}")
@@ -67,24 +524,39 @@ class ThemeChecks:
                 ("org.gnome.desktop.screensaver", "lock-enabled", "true"),
             ):
                 desktop(f"gsettings set {schema} {key} {value}")
-            for variant in ("dark", "light"):
-                self._select_desktop_theme(vm, artifacts, variant, f"unlock-{variant}")
-                selected = desktop("gsettings get org.gnome.shell.extensions.user-theme name").stdout.strip().strip("'")
-                observe(lambda state: matches(state, False, selected, pid), f"{variant} desktop")
-                desktop("gdbus call --session --dest org.gnome.ScreenSaver "
-                        "--object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.Lock")
-                observe(lambda state: matches(state, True, selected, pid), f"{variant} Fluent lock")
-                qmp.send_key("shift", hold_ms=50)
-                qmp.send_key("ret")
-                observe(lambda state: state.get("locked") is True and
-                        state.get("passwordFocused") is True, "password input")
-                vm.screenshot(f"unlock-theme-{variant}-locked")
-                # Physical input goes only to the observed password entry; the
-                # observer never reads or records its contents.
-                qmp.type_text(self.password, interval=0.08)
-                qmp.send_key("ret")
-                observe(lambda state: matches(state, False, selected, pid), f"{variant} desktop restored")
-                vm.screenshot(f"unlock-theme-{variant}-restored")
+            for variant, round_index in (("dark", 1), ("light", 1), ("dark", 2), ("light", 2)):
+                self._select_desktop_theme(
+                    vm, artifacts, variant, f"unlock-{variant}-r{round_index}"
+                )
+                selected = desktop(
+                    "gsettings get org.gnome.shell.extensions.user-theme name"
+                ).stdout.strip().strip("'")
+                observe(
+                    lambda state: matches(state, False, selected, pid),
+                    f"{variant} round {round_index} desktop",
+                )
+                desktop(
+                    "gdbus call --session --dest org.gnome.ScreenSaver "
+                    "--object-path /org/gnome/ScreenSaver "
+                    "--method org.gnome.ScreenSaver.Lock"
+                )
+                observe(
+                    lambda state: matches(state, True, selected, pid),
+                    f"{variant} round {round_index} Fluent lock",
+                )
+                summary = self._perform_lock_screen_unlock(
+                    vm,
+                    artifacts=artifacts,
+                    read_snapshot=read_snapshot,
+                    observe=observe,
+                    matches=matches,
+                    variant=variant,
+                    round_index=round_index,
+                    selected=selected,
+                    pid=pid,
+                    password=self.password,
+                )
+                round_summaries.append(summary)
         except BaseException:
             try:
                 vm.screenshot("unlock-theme-failure")
@@ -92,12 +564,27 @@ class ThemeChecks:
                 pass
             raise
         finally:
-            # The suite owns a disposable overlay. Preserve evidence before
-            # stopping its observer; do not unlock or fix a failing product.
+            # The suite owns a disposable overlay. Preserve password-free evidence
+            # before stopping its observer; do not unlock or fix a failing product.
+            try:
+                self._write_unlock_diagnostics(
+                    artifacts / "unlock-theme-diagnostics.json",
+                    {"rounds": round_summaries},
+                    secret=self.password,
+                )
+            except Exception as error:
+                (artifacts / "unlock-theme-diagnostics-error.txt").write_text(
+                    str(error), encoding="utf-8"
+                )
             try:
                 console.run(f"touch {stop_path}", check=False)
                 result = console.run(f"cat {report_path}", check=False)
-                (artifacts / "unlock-theme-final.txt").write_text(result.stdout, encoding="utf-8")
+                sanitized_final = _sanitize_unlock_diagnostics(
+                    result.stdout, secret=self.password
+                )
+                (artifacts / "unlock-theme-final.txt").write_text(
+                    str(sanitized_final), encoding="utf-8"
+                )
             except Exception as error:
                 (artifacts / "unlock-theme-cleanup.txt").write_text(str(error), encoding="utf-8")
 
