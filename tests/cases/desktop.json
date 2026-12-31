@@ -124,6 +124,20 @@
       "observation_modes": ["controlled"]
     },
     {
+      "id": "btrfs-file-history",
+      "source_cases": {
+        "amd64": "uefi-nosb-online-btrfs-ssh-toggle",
+        "arm64": "uefi-nosb-online-btrfs-ssh-toggle"
+      },
+      "checks": [
+        "storage.btrfs-file-time-machine",
+        "files.nautilus-file-history",
+        "storage.btrfs-system-file-history"
+      ],
+      "isolation": "overlay",
+      "observation_modes": ["controlled"]
+    },
+    {
       "id": "rescue-center-offline-restore",
       "source_cases": {
         "amd64": "uefi-nosb-online-btrfs-ssh-toggle",

@@ -4,6 +4,7 @@ from .voice import exercise_voice_install, exercise_voice_activation
 from .accounts import *  # noqa: F403
 from .applications import *  # noqa: F403
 from .core import *  # noqa: F403
+from .file_history import *  # noqa: F403
 from .files import *  # noqa: F403
 from .installer import *  # noqa: F403
 from .rescue import *  # noqa: F403
@@ -45,6 +46,9 @@ def main() -> int:
             "rime-input-assert",
             "snapshot-restore-arm",
             "home-restore-arm",
+            "btrfs-file-time-machine",
+            "nautilus-file-history",
+            "btrfs-system-file-history",
             "factory-reset-arm",
             "rescue-center-offline-restore",
             "rescue-center-boot",
@@ -154,6 +158,18 @@ def main() -> int:
                 raise UiFailure("Snapshot restore mode requires --expected")
             arm_snapshot_restore(args.expected, args.evidence,
                                  home_only=args.mode == "home-restore-arm")
+        elif args.mode == "btrfs-file-time-machine":
+            if not args.expected:
+                raise UiFailure("File Time Machine mode requires --expected")
+            verify_btrfs_file_time_machine(args.expected, args.evidence)
+        elif args.mode == "nautilus-file-history":
+            if not args.filename:
+                raise UiFailure("Nautilus File History mode requires --filename")
+            verify_nautilus_file_history(args.filename, args.evidence)
+        elif args.mode == "btrfs-system-file-history":
+            if not args.filename:
+                raise UiFailure("System File History mode requires --filename")
+            verify_btrfs_system_file_history(args.filename, args.evidence)
         elif args.mode == "factory-reset-arm":
             arm_factory_reset(args.erase_home, args.evidence)
         elif args.mode == "rescue-center-boot":

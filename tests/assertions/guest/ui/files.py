@@ -42,6 +42,188 @@ HOME_RECOVERY_TAB_CANDIDATES = (
     "Personal Files Recovery",
     "恢复个人文件",
 )
+SYSTEM_ROLLBACK_BUTTON_CANDIDATES = (
+    "Roll Back…",
+    "回滚…",
+    "Roll Back",
+    "回滚",
+)
+SNAPSHOT_ACTIONS_BUTTON_CANDIDATES = (
+    "Snapshot Actions",
+    "快照操作",
+)
+HOME_ROLLBACK_MENU_CANDIDATES = (
+    "Roll Back Entire Home…",
+    "回滚整个主目录…",
+)
+
+
+def _node_description(node) -> str:
+    try:
+        return (node.get_description() or "").strip()
+    except Exception:
+        return ""
+
+
+def _row_rollback_buttons(snapshot) -> list:
+    buttons = []
+    for item in walk(snapshot, maximum=200):
+        if (
+            role(item) in {"button", "push button"}
+            and name(item) in SYSTEM_ROLLBACK_BUTTON_CANDIDATES
+            and showing(item)
+            and item not in buttons
+        ):
+            buttons.append(item)
+    return buttons
+
+
+def _row_overflow_menu_buttons(snapshot) -> list:
+    named_toggles = []
+    named_buttons = []
+    toggle_fallback = []
+    expected = {semantic_name(label) for label in SNAPSHOT_ACTIONS_BUTTON_CANDIDATES}
+    for item in walk(snapshot, maximum=200):
+        if not showing(item):
+            continue
+        item_role = role(item)
+        if item_role not in {"toggle button", "button", "push button", "menu button"}:
+            continue
+        labels = [name(item), _node_description(item)]
+        if any(semantic_name(label) in expected for label in labels if label):
+            # GTK 4.22 GtkMenuButton exposes an outer "button" wrapper and an
+            # inner actionable "toggle button" child that share the same
+            # accessible label ("Snapshot Actions" / "快照操作"). Prefer the
+            # single inner toggle button so the pair does not count as two.
+            if item_role == "toggle button":
+                if item not in named_toggles:
+                    named_toggles.append(item)
+            elif item not in named_buttons:
+                named_buttons.append(item)
+        elif item_role == "toggle button" and item not in toggle_fallback:
+            toggle_fallback.append(item)
+    return named_toggles or named_buttons or toggle_fallback
+
+
+def _locate_home_rollback_menu_item(menu_items: list) -> tuple[int, str, str]:
+    """Locate 'Roll Back Entire Home…' inside a Home snapshot's overflow popover."""
+
+    expected = {semantic_name(label) for label in HOME_ROLLBACK_MENU_CANDIDATES}
+    for index, item in enumerate(menu_items):
+        labels = [name(node) for node in walk(item, maximum=40) if name(node)]
+        for label in labels:
+            if semantic_name(_strip_gtk_mnemonic(label)) in expected:
+                if not enabled(item):
+                    raise UiFailure(
+                        f"Home rollback menu item is disabled: {label!r}"
+                    )
+                return index, "accessible-label", label
+
+    # GTK 4.22 can export GtkPopoverMenu GtkModelButton rows with empty
+    # accessible names. On Home snapshots, snapshot_page.rs builds three
+    # distinct menu sections:
+    #   section 0: general actions (Rename / Keep Forever / Verify / Properties)
+    #   section 1: singleton "Roll Back Entire Home…"
+    #   section 2: singleton "Delete Snapshot"
+    section_groups: list[list[int]] = []
+    previous_parent = object()
+    for index, item in enumerate(menu_items):
+        try:
+            parent = item.get_parent()
+        except Exception:
+            parent = None
+        if not section_groups or parent != previous_parent:
+            section_groups.append([index])
+            previous_parent = parent
+        else:
+            section_groups[-1].append(index)
+
+    if (
+        len(section_groups) == 3
+        and len(section_groups[0]) >= 3
+        and len(section_groups[1]) == 1
+        and len(section_groups[2]) == 1
+    ):
+        target_index = section_groups[1][0]
+        if not enabled(menu_items[target_index]):
+            raise UiFailure("Home rollback overflow menu item is disabled")
+        return target_index, "popover-section", ""
+
+    raise UiFailure(
+        "Home snapshot overflow menu did not expose a unique Roll Back Entire Home item: "
+        f"menu_item_count={len(menu_items)}, section_sizes={[len(g) for g in section_groups]!r}"
+    )
+
+
+def _open_home_overflow_rollback(
+    snapshot,
+    title: str,
+    application: str,
+    evidence: Path,
+) -> tuple[str, str]:
+    menu_buttons = _row_overflow_menu_buttons(snapshot)
+    if len(menu_buttons) != 1:
+        dump_accessibility(evidence / "snapshot-restore-overflow-button-failure.txt")
+        raise UiFailure(
+            f"Home snapshot {title!r} exposes {len(menu_buttons)} overflow action buttons"
+        )
+    if not perform_action(actionable(menu_buttons[0]), 0):
+        raise UiFailure(
+            f"Could not open overflow actions menu for Home snapshot {title!r}"
+        )
+
+    deadline = time.monotonic() + 15
+    menus = []
+    menu_items = []
+    while time.monotonic() < deadline:
+        menus = _nautilus_context_menus(application)
+        if menus:
+            menu_items = _nautilus_menu_items(menus[0])
+            if menu_items:
+                break
+        time.sleep(0.2)
+    if not menus or not menu_items:
+        dump_accessibility(evidence / "snapshot-restore-overflow-menu-missing.txt")
+        raise UiFailure(
+            f"Home snapshot {title!r} overflow actions popover did not open"
+        )
+
+    dump_accessibility(evidence / "snapshot-restore-overflow-menu.txt")
+    target_index, match_strategy, accessible_label = _locate_home_rollback_menu_item(
+        menu_items
+    )
+    target_item = menu_items[target_index]
+    activated = False
+    try:
+        activated = bool(perform_action(actionable(target_item), 0))
+    except UiFailure:
+        activated = False
+    if not activated:
+        try:
+            if target_item.is_component():
+                bounds = target_item.get_extents(Atspi.CoordType.SCREEN)
+                if bounds.x > 0 and bounds.y > 0 and bounds.width > 0 and bounds.height > 0:
+                    request_node_click(
+                        target_item,
+                        "home-rollback-menu-item-click",
+                        button="left",
+                        semantic_target="Roll Back Entire Home…",
+                    )
+                    activated = True
+        except Exception:
+            activated = False
+    if not activated:
+        for step in range(target_index + 1):
+            event(
+                "qmp-key",
+                request=f"home-rollback-menu-down-{step + 1}",
+                key="down",
+            )
+            time.sleep(0.1)
+        event("qmp-key", request="home-rollback-menu-activate", key="ret")
+        activated = True
+
+    return accessible_label or "Roll Back Entire Home…", match_strategy
 
 
 def _activate_sidebar_item(node) -> bool:
@@ -72,7 +254,7 @@ def arm_snapshot_restore(title: str, evidence: Path, *, home_only: bool = False)
         stderr=subprocess.STDOUT,
         start_new_session=True,
     )
-    wait_application(
+    application = wait_application(
         (
             "Disk Snapshots Manager",
             "BtrfsSnapshotsManager",
@@ -108,31 +290,42 @@ def arm_snapshot_restore(title: str, evidence: Path, *, home_only: bool = False)
         dump_accessibility(evidence / "snapshot-restore-missing.txt")
         raise UiFailure(f"Snapshot {title!r} did not appear in the recovery UI")
 
-    # Invoke the Roll Back button *inside this exact row*. A global text lookup
-    # would silently choose the first snapshot's button when multiple rows are
+    # Invoke the Roll Back action *inside this exact row*. A global text lookup
+    # would silently choose the first snapshot's control when multiple rows are
     # present and could roll back to the wrong deployment.
-    rollback_buttons = [
-        item
-        for item in walk(snapshot, maximum=200)
-        if role(item) == "button"
-        and name(item) in {"Roll Back", "回滚"}
-        and showing(item)
-    ]
-    if len(rollback_buttons) != 1:
-        dump_accessibility(evidence / "snapshot-restore-button-failure.txt")
-        raise UiFailure(
-            f"Snapshot {title!r} exposes {len(rollback_buttons)} semantic "
-            "Roll Back buttons"
+    rollback_buttons = _row_rollback_buttons(snapshot)
+    if home_only and not rollback_buttons:
+        button_label, match_strategy = _open_home_overflow_rollback(
+            snapshot,
+            title,
+            application,
+            evidence,
         )
-    target = actionable(rollback_buttons[0])
-    if not perform_action(target, 0):
-        raise UiFailure(f"Could not invoke Roll Back for snapshot {title!r}")
-    event(
-        "snapshot-rollback-click",
-        title=title,
-        row_role=role(snapshot),
-        button=name(rollback_buttons[0]),
-    )
+        event(
+            "snapshot-rollback-click",
+            title=title,
+            row_role=role(snapshot),
+            button=button_label,
+            source="row-overflow-menu",
+            match_strategy=match_strategy,
+        )
+    else:
+        if len(rollback_buttons) != 1:
+            dump_accessibility(evidence / "snapshot-restore-button-failure.txt")
+            raise UiFailure(
+                f"Snapshot {title!r} exposes {len(rollback_buttons)} semantic "
+                "Roll Back buttons"
+            )
+        target = actionable(rollback_buttons[0])
+        if not perform_action(target, 0):
+            raise UiFailure(f"Could not invoke Roll Back for snapshot {title!r}")
+        event(
+            "snapshot-rollback-click",
+            title=title,
+            row_role=role(snapshot),
+            button=name(rollback_buttons[0]),
+            source="row-button",
+        )
     _authenticate_snapshot_polkit_if_present("preflight")
     confirmation = find_candidates(
         (f"Roll Back to {title}?", f"回滚到 {title}？"),
