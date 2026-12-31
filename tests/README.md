@@ -209,11 +209,15 @@ test` target intact.
 
 - **Recovery, Rollback & Factory Reset** (`business/desktop/lifecycle.py`,
   `factory_reset.py`, `rescue.py`, `recovery.py`, `rollback.py`,
-  `home_recovery.py`):
+  `home_recovery.py`, `file_history.py`):
   - `automatic-snapshot-timer`, `system-lifecycle` (Dracut trigger deferral on
     kernel/theme reinstall + ordinary reboot), `btrfs-rollback`,
-    `btrfs-home-rollback`, and `recovery-kernel-rollback` (dedicated Recovery
-    Environment restore after all installed kernels/initrds are corrupted).
+    `btrfs-home-rollback`, `btrfs-file-history` (File Time Machine Deleted
+    Across History recovery, Nautilus `Previous Versions…` non-destructive copy
+    restore + extension boundaries, and `@root` read-only System File History
+    Safety Boundary via Nautilus + Polkit), and `recovery-kernel-rollback`
+    (dedicated Recovery Environment restore after all installed kernels/initrds
+    are corrupted).
   - Three cross-kernel overlays on `uefi-sb-online-btrfs`:
     `btrfs-cross-kernel-rollback`, `btrfs-failed-target-rollback` (auto-revert
     after broken `fstab`), and `btrfs-default-kernel-rollback`.

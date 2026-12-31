@@ -269,6 +269,7 @@ class MatrixTests(unittest.TestCase):
                 "btrfs-failed-target-rollback",
                 "btrfs-default-kernel-rollback",
                 "btrfs-home-rollback",
+                "btrfs-file-history",
                 "rescue-center-offline-restore",
                 "rescue-boot-reject-source",
                 "rescue-boot-repair",
@@ -304,6 +305,15 @@ class MatrixTests(unittest.TestCase):
                 "files.deb-software",
             ),
             files_suite.checks,
+        )
+        history_suite = next(item for item in suites if item.id == "btrfs-file-history")
+        self.assertEqual(
+            (
+                "storage.btrfs-file-time-machine",
+                "files.nautilus-file-history",
+                "storage.btrfs-system-file-history",
+            ),
+            history_suite.checks,
         )
         public = next(item for item in suites if item.id == "public-ecosystem")
         self.assertEqual(

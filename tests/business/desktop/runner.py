@@ -8,6 +8,7 @@ from .accounts import AccountChecks
 from .applications import PublicApplicationChecks
 from .encrypted_unlock import EncryptedUnlockChecks
 from .factory_reset import FactoryResetChecks
+from .file_history import FileHistoryChecks
 from .input import InputChecks
 from .lifecycle import LifecycleChecks
 from .home_recovery import HomeRecoveryChecks
@@ -38,6 +39,7 @@ class FeatureSuiteRunner(
     PublicApplicationChecks,
     InputChecks,
     FactoryResetChecks,
+    FileHistoryChecks,
     RescueChecks,
     LifecycleChecks,
     HomeRecoveryChecks,
@@ -61,6 +63,9 @@ class FeatureSuiteRunner(
         "storage.btrfs-failed-target-rollback": "_exercise_failed_target_rollback",
         "storage.btrfs-default-kernel-rollback": "_exercise_default_kernel_rollback",
         "storage.btrfs-home-rollback": "_exercise_btrfs_home_rollback",
+        "storage.btrfs-file-time-machine": "_exercise_btrfs_file_time_machine",
+        "files.nautilus-file-history": "_exercise_nautilus_file_history",
+        "storage.btrfs-system-file-history": "_exercise_btrfs_system_file_history",
         "storage.rescue-center-offline-restore": "_exercise_rescue_center_offline_restore",
         "boot.rescue-repair": "_exercise_rescue_boot_repair",
         "boot.rescue-reject-source": "_exercise_rescue_boot_reject_source",
@@ -335,6 +340,7 @@ class FeatureSuiteRunner(
             "storage.recovery-kernel-rollback",
             "storage.factory-reset-repeat",
             "storage.btrfs-home-rollback",
+            "storage.btrfs-file-time-machine",
             "storage.rescue-center-offline-restore",
             "boot.rescue-repair",
             "boot.rescue-reject-source",
