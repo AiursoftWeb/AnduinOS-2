@@ -365,7 +365,9 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
             "anduinos_unlock",
             "set gfxmode=1920x1080,auto",
             "sleep --interruptible 1",
-            "save_env",
+            "b'function anduinos_unlock'",
+            "b'save_env' not in embedded_cfg",
+            "b'save_env ' not in grub_efi_bytes",
             "alpha48",
             "argon2id",
             "unlock-grubenv",
@@ -759,7 +761,9 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
         for token in (
             "set gfxmode=1920x1080,auto",
             "sleep --interruptible 1",
-            "b'save_env' not in grub_efi_bytes",
+            "b'function anduinos_unlock'",
+            "b'save_env' not in embedded_cfg",
+            "b'save_env ' not in grub_efi_bytes",
             "'legacy_stub' not in initial_state",
             "'out_of_band' not in initial_state",
             "b'anduinos_unlock_gfx_pending' not in vendor.read_bytes()",
@@ -774,3 +778,54 @@ class EncryptedInstallAndTrimTests(unittest.TestCase):
             "alpha48",
         ):
             self.assertIn(token, script)
+
+    def test_grub_efi_zero_save_env_guard_allows_loadenv_symbols_and_rejects_script_calls(self):
+        from business.desktop import encrypted_unlock as mod
+
+        install_script = _encrypted_storage_and_trim_contract_script("btrfs", expect_non_rotational=True)
+        unlock_script = mod._render_exercise_helpers_and_migration_script("InitPass-123!", "Zebra-2026!#'")
+
+        def extract_guard_snippet(full_script: str) -> str:
+            lines = full_script.splitlines()
+            start = next(i for i, line in enumerate(lines) if line.startswith("idx = grub_efi_bytes.find("))
+            end = next(i for i in range(start, len(lines)) if "b'save_env ' not in grub_efi_bytes" in lines[i])
+            return "\n".join(lines[start : end + 1])
+
+        snippets = (
+            ("install.py", extract_guard_snippet(install_script)),
+            ("encrypted_unlock.py", extract_guard_snippet(unlock_script)),
+        )
+        loadenv_module_symbols = (
+            b"\x00load_env\x00save_env\x00file\x00"
+            b"\x00grub_cmd_save_env\x00save_env_read_hook\x00"
+        )
+        clean_unlock_cfg = (
+            b"function anduinos_unlock {\n"
+            b"    load_env -f \"$fw_path/unlock-grubenv\" anduinos_unlock_mode\n"
+            b"    if ! sleep --interruptible 1; then set anduinos_unlock_force_text=1; fi\n"
+            b"    set gfxmode=1920x1080,auto\n"
+            b"}\n\x00"
+        )
+        valid_efi = loadenv_module_symbols + clean_unlock_cfg + b"legacy-keyboard.cfg\x00"
+        dirty_embedded_cfg = (
+            loadenv_module_symbols
+            + clean_unlock_cfg.replace(b"}\n\x00", b"    save_env\n}\n\x00")
+        )
+        dirty_other_script = (
+            loadenv_module_symbols
+            + clean_unlock_cfg
+            + b"function anduinos_unlock_legacy {\n    save_env -f \"$fw_path/unlock-grubenv\" x\n}\n\x00"
+        )
+        missing_unlock_fn = loadenv_module_symbols + b"set gfxmode=1920x1080,auto\nsleep --interruptible 1\x00"
+
+        for name, snippet in snippets:
+            with self.subTest(source=name, case="valid_with_loadenv_symbols"):
+                exec(snippet, {"grub_efi_bytes": valid_efi})
+            for case, payload in (
+                ("save_env_inside_embedded_cfg", dirty_embedded_cfg),
+                ("save_env_call_in_other_memdisk_script", dirty_other_script),
+                ("missing_embedded_unlock_function", missing_unlock_fn),
+            ):
+                with self.subTest(source=name, case=case):
+                    with self.assertRaises(AssertionError):
+                        exec(snippet, {"grub_efi_bytes": payload})

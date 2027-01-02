@@ -1252,9 +1252,14 @@ assert len(efi_stub.split()) == 5, f'Expected 4-arg anduinos_unlock stub (no leg
 grub_efis = sorted(Path('/boot/efi/EFI/AnduinOS').glob('grub*.efi'))
 assert len(grub_efis) == 1, grub_efis
 grub_efi_bytes = grub_efis[0].read_bytes()
-assert b'set gfxmode=1920x1080,auto' in grub_efi_bytes, 'missing 1080p graphical unlock cap'
-assert b'sleep --interruptible 1' in grub_efi_bytes, 'missing silent Esc text fallback window'
-assert b'save_env' not in grub_efi_bytes, 'GRUB EFI must not write to ESP during boot (save_env found)'
+idx = grub_efi_bytes.find(b'function anduinos_unlock')
+assert idx != -1, 'missing embedded anduinos_unlock config in grub EFI'
+end_nul = grub_efi_bytes.find(b'\x00', idx)
+embedded_cfg = grub_efi_bytes[idx:] if end_nul == -1 else grub_efi_bytes[idx:end_nul]
+assert b'set gfxmode=1920x1080,auto' in embedded_cfg, 'missing 1080p graphical unlock cap'
+assert b'sleep --interruptible 1' in embedded_cfg, 'missing silent Esc text fallback window'
+assert b'save_env' not in embedded_cfg, 'GRUB EFI embedded unlock config must not write to ESP (save_env found)'
+assert b'save_env ' not in grub_efi_bytes, 'GRUB EFI must not invoke save_env in any embedded script'
 
 luks_meta = json.loads(output('cryptsetup', 'luksDump', '--dump-json-metadata', container_dev))
 tok0 = luks_meta.get('tokens', {}).get('0', {})
