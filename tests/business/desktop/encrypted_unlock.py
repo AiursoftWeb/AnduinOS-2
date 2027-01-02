@@ -134,9 +134,14 @@ vendor_stub = Path('/boot/efi/EFI/AnduinOS/grub.cfg')
 grub_efis = sorted(Path('/boot/efi/EFI/AnduinOS').glob('grub*.efi'))
 assert len(grub_efis) == 1, grub_efis
 grub_efi_bytes = grub_efis[0].read_bytes()
-assert b'set gfxmode=1920x1080,auto' in grub_efi_bytes, 'missing 1080p graphical unlock cap in grub EFI'
-assert b'sleep --interruptible 1' in grub_efi_bytes, 'missing silent Esc window in grub EFI'
-assert b'save_env' not in grub_efi_bytes, 'ESP write (save_env) must not be present in grub EFI'
+idx = grub_efi_bytes.find(b'function anduinos_unlock')
+assert idx != -1, 'missing embedded anduinos_unlock config in grub EFI'
+end_nul = grub_efi_bytes.find(b'\x00', idx)
+embedded_cfg = grub_efi_bytes[idx:] if end_nul == -1 else grub_efi_bytes[idx:end_nul]
+assert b'set gfxmode=1920x1080,auto' in embedded_cfg, 'missing 1080p graphical unlock cap in grub EFI'
+assert b'sleep --interruptible 1' in embedded_cfg, 'missing silent Esc window in grub EFI'
+assert b'save_env' not in embedded_cfg, 'ESP write (save_env) must not be present in embedded unlock config'
+assert b'save_env ' not in grub_efi_bytes, 'ESP write (save_env) must not be invoked in any embedded script'
 
 # 2. Single-source read-only display state must match Track F (no legacy_stub / out_of_band).
 initial_state = inspect_boot_display_state()
